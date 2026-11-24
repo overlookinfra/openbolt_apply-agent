@@ -1,0 +1,8 @@
+mcollective_agent_openbolt_apply::config_name: openbolt_apply
+mcollective_agent_openbolt_apply::common_files: []
+mcollective_agent_openbolt_apply::common_directories: []
+mcollective_agent_openbolt_apply::server_files: []
+mcollective_agent_openbolt_apply::server_directories: []
+mcollective_agent_openbolt_apply::executable_files: []
+mcollective_agent_openbolt_apply::client_files: []
+mcollective_agent_openbolt_apply::client_directories: []
