@@ -60,3 +60,36 @@ middle of a job, as OpenBolt does on Ctrl+C, leaves the directory on the
 node, and nothing sweeps it. Such a directory contains the helper script,
 its output, and the job's records. It also contains the arguments and the
 plugins when the helper never ran or its supervisor ended without a result.
+
+## Releasing
+
+The Prepare Release and Release workflows under Actions do a release in 3
+steps. Their steps call the rake tasks under `rakelib/`.
+
+1. Run Prepare Release with the version, such as `1.1.0`. It sets that
+   version in metadata.json, regenerates CHANGELOG.md from the merged pull
+   requests and closed issues, and opens a pull request.
+2. Review and merge that pull request.
+3. Run Release with the same version. It creates a signed tag, builds the
+   module and pushes it to the Puppet Forge as
+   `overlookinfra/mcollective_agent_openbolt_apply`, and creates the GitHub
+   release with the tarball attached and the changelog section as its notes.
+   If the Forge push fails, the tag already exists and a rerun stops on it,
+   so delete the tag and run Release again.
+
+The changelog lists every merged pull request and closed issue, grouped
+under the labels `enhancement`, `bug`, and `backwards-incompatible`, and
+leaves out those labeled `skip-changelog`, `dependencies`, `duplicate`,
+`question`, `invalid`, `wontfix`, or `wont-fix`.
+
+Both workflows run as a bot account in the `release` environment and need
+these repository settings:
+
+- `RELEASE_GITHUB_PAT`, a secret with a fine-grained token of the bot that
+  has read and write access to contents and pull requests
+- `RELEASE_SSH_PRIVATE_KEY`, a secret with an SSH key registered as a
+  signing key on the bot's account
+- `PUPPET_FORGE_API_KEY`, a secret with an API key of the `overlookinfra`
+  Forge account
+- `RELEASE_GIT_NAME` and `RELEASE_GIT_EMAIL`, variables with the bot's git
+  identity
