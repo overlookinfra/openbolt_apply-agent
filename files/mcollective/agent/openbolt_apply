@@ -20,7 +20,16 @@ require 'rbconfig'
 module OpenboltApply
   ACTIVATION_PROTOCOL = 'io.choria.mcorpc.external.v1.activation_request'
 
-  ROOT = '/opt/puppetlabs/mcollective/openbolt_apply-jobs'
+  # The host_os patterns are the ones Gem.win_platform? uses in rubygems 4,
+  # since the script starts without rubygems.
+  WINDOWS = RbConfig::CONFIG['host_os'].match?(/bccwin|djgpp|mingw|mswin|wince/i)
+
+  # Where Windows keeps the data of programs. The server starts the agent
+  # without ALLUSERSPROFILE, which names it.
+  PROGRAM_DATA = ENV.fetch('ALLUSERSPROFILE', 'C:\ProgramData')
+
+  # icacls gets the Windows root as an argument, so it has no forward slash.
+  ROOT = WINDOWS ? "#{PROGRAM_DATA}\\PuppetLabs\\choria\\openbolt_apply-jobs" : '/opt/puppetlabs/mcollective/openbolt_apply-jobs'
 
   # The files a job receives through put, by the name the caller gives each.
   FILES = { 'helper' => 'helper.rb', 'arguments' => 'arguments.json', 'plugins' => 'plugins.tgz' }.freeze
@@ -173,10 +182,18 @@ module OpenboltApply
       # A job needs no plugins, but plugins whose upload began have to be
       # complete.
       raise Failure.new(ABORTED, "The job #{job} has no complete plugins.tgz, so it cannot run") if File.exist?(File.join(directory, 'plugins.part'))
-      # The helper finds the commands beside its Ruby first on PATH. The
-      # server sets no HOME, and Puppet resolves its user directories with it.
+      # The helper finds the commands beside its Ruby first on PATH.
       environment = { 'PATH' => [RbConfig::CONFIG['bindir'], ENV.fetch('PATH')].join(File::PATH_SEPARATOR) }
-      environment['HOME'] = Etc.getpwuid(Process.uid).dir unless ENV.key?('HOME')
+      if WINDOWS
+        # Puppet builds its Windows directories from ALLUSERSPROFILE with no
+        # fallback, and the helpers create temporary directories.
+        environment['ALLUSERSPROFILE'] = PROGRAM_DATA
+        ['TEMP', 'TMP'].each { |name| environment[name] = ENV.fetch(name, 'C:\Windows\Temp') }
+      else
+        # The server sets no HOME, and Puppet resolves its user directories
+        # with it.
+        environment['HOME'] = Etc.getpwuid(Process.uid).dir unless ENV.key?('HOME')
+      end
       # The record keeps the start with its fraction of a second, so status can
       # report the runtime to the hundredth. The reply has it in whole seconds.
       started = Time.now
@@ -184,7 +201,7 @@ module OpenboltApply
       # supervisor writes to a file or nowhere. It and the helper run in /,
       # which stays when cleanup removes the job directory.
       pid = Process.spawn(environment, RUBY, '--disable-gems', File.expand_path(__FILE__), 'supervise', directory, timeout.to_s,
-        in: File::NULL, out: File::NULL, err: File.join(directory, 'supervisor_stderr'), chdir: '/', pgroup: true)
+        in: File::NULL, out: File::NULL, err: File.join(directory, 'supervisor_stderr'), chdir: '/', **OpenboltApply.own_group)
       OpenboltApply.write_json(File.join(directory, 'job.json'), record.merge('started' => started.to_f, 'timeout' => timeout, 'pid' => pid))
       { 'started' => started.to_i }
     end
@@ -341,6 +358,14 @@ module OpenboltApply
       unless File.directory?(ROOT)
         require 'fileutils'
         FileUtils.mkdir_p(ROOT, mode: 0o700)
+        # A mode does nothing on Windows, where the directory above lets every
+        # user read. icacls leaves SYSTEM and Administrators alone with full
+        # control, inherited by every job, and its success line stays out of
+        # the server's log.
+        if WINDOWS && !system('icacls', ROOT, '/inheritance:r', '/grant', '*S-1-5-18:(OI)(CI)F', '/grant', '*S-1-5-32-544:(OI)(CI)F', out: File::NULL)
+          Dir.rmdir(ROOT)
+          raise Failure.new(ABORTED, "The access to #{ROOT} could not be restricted")
+        end
       end
 
       Dir.mkdir(directory, 0o700)
@@ -447,7 +472,7 @@ module OpenboltApply
       begin
         helper = Process.spawn(RUBY, '-EUTF-8', File.join(@directory, FILES.fetch('helper')),
           in: File.join(@directory, FILES.fetch('arguments')), out: File.join(@directory, 'stdout'),
-          err: File.join(@directory, 'stderr'), pgroup: true)
+          err: File.join(@directory, 'stderr'), **OpenboltApply.own_group)
       rescue SystemCallError => e
         return finish('error' => "The helper could not be started: #{e.class}: #{e.message}")
       end
@@ -470,9 +495,11 @@ module OpenboltApply
       # TERM lets the helper leave through its ensure blocks, which KILL does
       # not. KILL follows 5 seconds later, before the helper is collected, so
       # its id still names its group and the KILL reaches what is left of it.
-      Process.kill('-TERM', helper)
-      sleep 5
-      Process.kill('-KILL', helper)
+      unless WINDOWS
+        Process.kill('-TERM', helper)
+        sleep 5
+      end
+      kill_helper(helper)
       waited = Process.wait2(helper)
       return finish('error' => "The helper was stopped after #{@timeout} seconds", 'timed_out' => true) if reason == :deadline
 
@@ -481,12 +508,26 @@ module OpenboltApply
       # A supervisor that ends any other way, as on a signal, takes the helper
       # with it, so no helper runs on without a deadline.
       if helper && !waited
-        Process.kill('-KILL', helper)
+        kill_helper(helper)
         Process.wait2(helper)
       end
     end
 
     private
+
+    # Ends the helper and what shares its process group.
+    #
+    # @param helper [Integer] The helper's process id
+    def kill_helper(helper)
+      if WINDOWS
+        # Ruby has no kill for a process group on Windows, and taskkill ends
+        # the helper with its child processes. A helper that just ended makes
+        # it fail, which is no error.
+        system('taskkill', '/T', '/F', '/PID', helper.to_s)
+      else
+        Process.kill('-KILL', helper)
+      end
+    end
 
     # Removes the inputs, which contain the catalog, before the result
     # exists, so a finished run never keeps them. An input that cannot be
@@ -530,6 +571,11 @@ module OpenboltApply
   def self.write_json(path, object)
     File.write("#{path}.tmp", JSON.generate(object))
     File.rename("#{path}.tmp", path)
+  end
+
+  # @return [Hash] The spawn option that gives a process a group of its own
+  def self.own_group
+    WINDOWS ? { new_pgroup: true } : { pgroup: true }
   end
 
   # Reads the request the server named, runs it, and writes the reply.
