@@ -3,8 +3,11 @@ mcollective_agent_openbolt_apply::common_files:
 - agent/openbolt_apply.ddl
 - agent/openbolt_apply.json
 mcollective_agent_openbolt_apply::common_directories: []
-mcollective_agent_openbolt_apply::server_files: []
+mcollective_agent_openbolt_apply::server_files:
+- agent/openbolt_apply
+- agent/openbolt_apply.bat
 mcollective_agent_openbolt_apply::server_directories: []
-mcollective_agent_openbolt_apply::executable_files: []
+mcollective_agent_openbolt_apply::executable_files:
+- agent/openbolt_apply
 mcollective_agent_openbolt_apply::client_files: []
 mcollective_agent_openbolt_apply::client_directories: []
