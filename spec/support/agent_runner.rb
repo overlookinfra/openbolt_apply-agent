@@ -59,9 +59,13 @@ module AgentRunner
     }
   end
 
-  # Chunk data as put receives it.
+  # Chunk data as put receives it and output answers it.
   def chunk(bytes)
     [bytes].pack('m0')
+  end
+
+  def decoded(reply)
+    reply.data['data'].unpack1('m0')
   end
 
   def sha256(bytes)

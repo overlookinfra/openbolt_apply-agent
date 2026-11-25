@@ -29,6 +29,15 @@ module OpenboltApply
   # helper.
   RUBY = RbConfig.ruby
 
+  # The most one reply can contain, which is 48 MiB of a stream for an
+  # output and 64 MiB once that is base64 encoded. That is the largest
+  # payload NATS documents and the DDL's maxlength for put's data, so both
+  # directions share one limit. Callers size each request to their
+  # broker's real limit, far below this. The Choria server reads a reply
+  # file whole before publishing it. The cap keeps a request no broker can
+  # process from costing node and server memory for an undeliverable reply.
+  MAX_REPLY_BYTES = 50_331_648
+
   # Ruby defines File::NOFOLLOW only where open(2) has O_NOFOLLOW, which
   # Windows does not, so there the flag is absent and every open follows
   # links, as the rest of Windows does.
@@ -180,20 +189,126 @@ module OpenboltApply
       { 'started' => started.to_i }
     end
 
+    # Reports whether the job's run has ended and how, and the sizes of its
+    # output.
+    #
+    # @return [Hash] completed, exitcode, timed_out, error, stdout_size, stderr_size, and runtime, as the DDL declares
     def status
-      not_implemented
+      job = job_input
+      directory = File.join(ROOT, job)
+      record = existing_job_record(job)
+
+      # We have to read this before looking for the result, don't change the order.
+      # Otherwise, we could have a situation where we find no result, but then between
+      # that check and then checking if the supervisor exists, the supervisor finished
+      # and wrote the results. That would look like the scenario where the supervisor
+      # died without any results.
+      supervisor_gone = record.key?('started') && !supervisor_exists?(record['pid'])
+      result_path = File.join(directory, 'result.json')
+      if File.exist?(result_path)
+        result = JSON.parse(File.read(result_path, encoding: Encoding::UTF_8))
+        ended = File.mtime(result_path)
+      elsif supervisor_gone
+        # An error contains at most 4096 bytes, since one status round
+        # contains the replies of every target and we want to avoid the message
+        # back to the controller exceeding the maximum size.
+        text = File.read(File.join(directory, 'supervisor_stderr'), 4096)&.force_encoding(Encoding::UTF_8)&.scrub('?')
+        result = { 'error' => text || 'The run ended without a result, since the node restarted or the supervisor was killed' }
+      end
+      completed = !result.nil?
+      result ||= {}
+      {
+        'completed' => completed,
+        'exitcode' => result['exitcode'],
+        'timed_out' => result.fetch('timed_out', false),
+        'error' => result['error'],
+        'stdout_size' => File.size?(File.join(directory, 'stdout')) || 0,
+        'stderr_size' => File.size?(File.join(directory, 'stderr')) || 0,
+        'runtime' => record.key?('started') ? ((ended || Time.now).to_f - record['started']).round(2) : 0.0,
+      }
     end
 
+    # Reads one page of a stream of the helper.
+    #
+    # @return [Hash] data, bytes and size, as the DDL declares
     def output
-      not_implemented
+      job = job_input
+      stream = @data.fetch('stream')
+      raise Failure.new(INVALID_DATA, 'The stream input must be stdout or stderr') unless ['stdout', 'stderr'].include?(stream)
+
+      offset = integer_input('offset')
+      max_bytes = [integer_input('max_bytes'), MAX_REPLY_BYTES].min
+      existing_job_record(job)
+
+      path = File.join(ROOT, job, stream)
+      return { 'data' => '', 'bytes' => 0, 'size' => 0 } unless File.exist?(path)
+
+      file_stat, content = File.open(path, File::RDONLY | File::BINARY) do |file|
+        current = file.stat
+        file.seek(offset)
+        [current, file.read(max_bytes) || '']
+      end
+
+      { 'data' => [content].pack('m0'), 'bytes' => content.bytesize, 'size' => file_stat.size }
     end
 
+    # Stops a run that has not ended through its supervisor, and removes the
+    # job directory.
+    #
+    # @return [Hash] removed, as the DDL declares
     def cleanup
-      not_implemented
+      job = job_input
+      directory = File.join(ROOT, job)
+      return { 'removed' => false } unless Dir.exist?(directory)
+
+      record = begin
+        job_record(job) || {}
+      rescue JSON::ParserError
+        {}
+      end
+      result_path = File.join(directory, 'result.json')
+      if record.key?('started') && !File.exist?(result_path) && supervisor_exists?(record['pid'])
+        File.write(File.join(directory, 'stop'), '')
+        # The supervisor takes 5 seconds to stop a helper, and cleanup waits
+        # at most 15 seconds for it.
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 15
+        until File.exist?(result_path) || !supervisor_exists?(record['pid'])
+          if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+            raise Failure.new(ABORTED, "The job #{job} has no result 15 seconds after the stop request and its helper may still be running, so #{directory} is not being removed.")
+          end
+
+          sleep 0.1
+        end
+      end
+      # FileUtils is slow to load, so we require it here to cut down
+      # on script load time when we don't need it.
+      require 'fileutils'
+
+      # The files of a process that just ended can stay locked for a moment,
+      # so we retry the removal for up to 5 seconds.
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+      loop do
+        FileUtils.rm_rf(directory)
+        break unless File.exist?(directory)
+        raise Failure.new(ABORTED, "#{directory} could not be removed") if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+        sleep 0.1
+      end
+
+      { 'removed' => true }
     end
 
-    def not_implemented
-      raise Failure.new(UNKNOWN_ERROR, "The #{@action} action is not implemented yet")
+    # Only a missing process counts as gone. The id is never signaled.
+    #
+    # @param pid [Integer] The supervisor's process id from the job's record
+    # @return [Boolean]
+    def supervisor_exists?(pid)
+      Process.kill(0, pid)
+      true
+    rescue Errno::EPERM
+      true
+    rescue Errno::ESRCH
+      false
     end
 
     # @param job [String] The job input

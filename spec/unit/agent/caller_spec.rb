@@ -51,4 +51,22 @@ RSpec.describe 'the openbolt_apply caller check' do
       expect(job_contents).to eq(contents)
     end
   end
+
+  describe 'status, output, and cleanup' do
+    {
+      'status' => {},
+      'output' => { stream: 'stdout', offset: 0, max_bytes: 10 },
+      'cleanup' => {},
+    }.each do |action, inputs|
+      it "refuses #{action} from another caller with Aborted and changes nothing" do
+        contents = job_contents
+
+        reply = run_agent(action, { job: job }.merge(inputs), callerid: other_caller, root: root)
+
+        expect(reply.statuscode).to eq(1)
+        expect(reply.statusmsg).to include(job, 'another caller')
+        expect(job_contents).to eq(contents)
+      end
+    end
+  end
 end

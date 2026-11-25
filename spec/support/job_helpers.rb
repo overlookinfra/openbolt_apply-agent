@@ -23,6 +23,16 @@ module JobHelpers
     run_agent('run', { job: job, timeout: timeout }, root: root)
   end
 
+  # Makes a finished run look like one in progress to an agent in this
+  # process, and returns the content of the result it removed.
+  def stage_running_job
+    run_helper('prints_and_exits')
+    result = wait_for('result.json')
+    File.delete(File.join(job_dir, 'result.json'))
+    allow(Process).to receive(:kill).with(0, job_record['pid']).and_return(1)
+    result
+  end
+
   # Gives an object of the agent a time of its own. Each of its sleeps
   # passes at once and moves its clock, after the block, when one is given,
   # ran with the seconds of that sleep. Returns the list of those seconds.
@@ -63,10 +73,22 @@ module JobHelpers
     JSON.parse(File.read(File.join(job_dir, 'job.json')))
   end
 
-  # Runs a request in this process, for the examples that stub something
-  # in the agent. The spec has to load the agent and stub its ROOT.
+  # Builds the agent for a request in this process, for the examples that
+  # stub something in it. The spec has to load the agent and stub its ROOT.
+  def agent_in_process(action, data)
+    OpenboltApply::Agent.new('action' => action, 'callerid' => 'choria=tester.mcollective', 'data' => data)
+  end
+
   def reply_in_process(action, data)
-    OpenboltApply::Agent.new('action' => action, 'callerid' => 'choria=tester.mcollective', 'data' => data).reply
+    agent_in_process(action, data).reply
+  end
+
+  # Sends KILL to each process in turn and waits until it is gone.
+  def kill_and_wait(*pids)
+    pids.each do |pid|
+      Process.kill('KILL', pid)
+      raise "Process #{pid} is still there after KILL" unless gone?(pid)
+    end
   end
 
   # Waits until a file in the job has content, and returns it. It looks 200
