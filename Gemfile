@@ -10,6 +10,10 @@ group :rubocop do
 end
 
 group :test do
+  # The DDL spec loads the Ruby DDL through this gem, which needs Ruby 3.4 or
+  # later. On an older Ruby the Gemfile leaves it out and the test task runs
+  # every spec but the DDL spec.
+  gem 'choria-mcorpc-support', '>= 2.28.0', require: false if Gem::Version.new(RUBY_VERSION) >= Gem::Version.new('3.4')
   gem 'rake', require: false
   gem 'rspec', require: false
 end

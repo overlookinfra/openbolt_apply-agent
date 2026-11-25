@@ -67,8 +67,8 @@ The Prepare Release and Release workflows under Actions do a release in 3
 steps. Their steps call the rake tasks under `rakelib/`.
 
 1. Run Prepare Release with the version, such as `1.1.0`. It sets that
-   version in metadata.json, regenerates CHANGELOG.md from the merged pull
-   requests and closed issues, and opens a pull request.
+   version in metadata.json and in both DDL files, regenerates CHANGELOG.md
+   from the merged pull requests and closed issues, and opens a pull request.
 2. Review and merge that pull request.
 3. Run Release with the same version. It creates a signed tag, builds the
    module and pushes it to the Puppet Forge as

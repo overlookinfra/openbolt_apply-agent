@@ -8,7 +8,7 @@ require 'tmpdir'
 
 load File.expand_path('../../rakelib/vox.rake', __dir__)
 
-VERSIONED_FILES = ['metadata.json'].freeze
+VERSIONED_FILES = ['metadata.json', 'files/mcollective/agent/openbolt_apply.ddl', 'files/mcollective/agent/openbolt_apply.json'].freeze
 
 RSpec.describe 'rake vox:version:bump:full' do
   let(:root) { File.expand_path('../..', __dir__) }
@@ -31,10 +31,12 @@ RSpec.describe 'rake vox:version:bump:full' do
     task.invoke(*arguments)
   end
 
-  it 'prints the version and writes it into metadata.json' do
+  it 'prints the version and writes it into the 3 files' do
     expect { bump('10.20.30') }.to output("Setting version to 10.20.30\n").to_stdout
 
     expect(JSON.parse(File.read('metadata.json'))['version']).to eq('10.20.30')
+    expect(JSON.parse(File.read('files/mcollective/agent/openbolt_apply.json'))['metadata']['version']).to eq('10.20.30')
+    expect(File.read('files/mcollective/agent/openbolt_apply.ddl')).to match(/^\s*:version\s+=> "10\.20\.30",$/)
   end
 
   it 'changes exactly 1 line in each file' do
@@ -54,7 +56,7 @@ RSpec.describe 'rake vox:version:bump:full' do
     ['v1.2.3'] => '"v1.2.3" is not a version in x.y.z form',
     [] => '"" is not a version in x.y.z form',
   }.each do |arguments, message|
-    it "aborts on the arguments #{arguments.inspect} and leaves metadata.json as it was" do
+    it "aborts on the arguments #{arguments.inspect} and leaves the 3 files as they were" do
       expect { expect { bump(*arguments) }.to raise_error(SystemExit, message) }.to output("#{message}\n").to_stderr
 
       VERSIONED_FILES.each do |path|

@@ -1,0 +1,243 @@
+{
+  "$schema": "https://choria.io/schemas/mcorpc/ddl/v1/agent.json",
+  "metadata": {
+    "name": "openbolt_apply",
+    "description": "Runs apply blocks from OpenBolt plans",
+    "author": "Overlook InfraTech",
+    "license": "Apache-2.0",
+    "version": "1.0.0",
+    "url": "https://github.com/overlookinfra/openbolt_apply-agent",
+    "timeout": 120,
+    "provider": "external"
+  },
+  "actions": [
+    {
+      "action": "cleanup",
+      "description": "Stop the job's helper if it is still running and remove the job directory",
+      "display": "always",
+      "input": {
+        "job": {
+          "prompt": "Job",
+          "description": "The job, 16 lowercase hex characters chosen by the caller",
+          "type": "string",
+          "validation": "\\A[0-9a-f]{16}\\z",
+          "maxlength": 16,
+          "optional": false
+        }
+      },
+      "output": {
+        "removed": {
+          "description": "Whether the job directory existed and was removed",
+          "display_as": "Removed",
+          "type": "boolean"
+        }
+      }
+    },
+    {
+      "action": "output",
+      "description": "Read a page of the helper's stdout or stderr as base64",
+      "display": "failed",
+      "input": {
+        "job": {
+          "prompt": "Job",
+          "description": "The job, 16 lowercase hex characters chosen by the caller",
+          "type": "string",
+          "validation": "\\A[0-9a-f]{16}\\z",
+          "maxlength": 16,
+          "optional": false
+        },
+        "stream": {
+          "prompt": "Stream",
+          "description": "The output stream of the helper to read",
+          "type": "list",
+          "list": [
+            "stdout",
+            "stderr"
+          ],
+          "optional": false
+        },
+        "offset": {
+          "prompt": "Offset",
+          "description": "Byte offset to read from",
+          "type": "integer",
+          "optional": false
+        },
+        "max_bytes": {
+          "prompt": "Max Bytes",
+          "description": "Maximum number of raw bytes to read",
+          "type": "integer",
+          "optional": false
+        }
+      },
+      "output": {
+        "data": {
+          "description": "The page, base64 encoded",
+          "display_as": "Data",
+          "type": "string"
+        },
+        "bytes": {
+          "description": "Raw bytes in the page",
+          "display_as": "Bytes",
+          "type": "integer"
+        },
+        "size": {
+          "description": "Stream size in bytes at the time of the read",
+          "display_as": "Size",
+          "type": "integer"
+        }
+      }
+    },
+    {
+      "action": "put",
+      "description": "Write a chunk of a job file, verifying the file, and renaming it to its final name on the final chunk",
+      "display": "failed",
+      "input": {
+        "job": {
+          "prompt": "Job",
+          "description": "The job, 16 lowercase hex characters chosen by the caller",
+          "type": "string",
+          "validation": "\\A[0-9a-f]{16}\\z",
+          "maxlength": 16,
+          "optional": false
+        },
+        "name": {
+          "prompt": "Name",
+          "description": "The job file the chunk belongs to",
+          "type": "list",
+          "list": [
+            "helper",
+            "arguments",
+            "plugins"
+          ],
+          "optional": false
+        },
+        "offset": {
+          "prompt": "Offset",
+          "description": "Byte offset to write at, where 0 creates the file",
+          "type": "integer",
+          "optional": false
+        },
+        "data": {
+          "prompt": "Data",
+          "description": "The chunk, base64 encoded",
+          "type": "string",
+          "validation": "\\A[A-Za-z0-9+/]*={0,2}\\z",
+          "maxlength": 67108864,
+          "optional": false
+        },
+        "final": {
+          "prompt": "Final",
+          "description": "Whether this is the last chunk of the file",
+          "type": "boolean",
+          "default": false,
+          "optional": true
+        },
+        "sha256": {
+          "prompt": "SHA-256",
+          "description": "Expected SHA-256 hex digest of the whole file, required with final",
+          "type": "string",
+          "validation": "\\A[0-9a-f]{64}\\z",
+          "maxlength": 64,
+          "optional": true
+        }
+      },
+      "output": {
+        "bytes": {
+          "description": "Raw bytes written by this call",
+          "display_as": "Bytes",
+          "type": "integer"
+        },
+        "size": {
+          "description": "File size in bytes after the write",
+          "display_as": "Size",
+          "type": "integer"
+        },
+        "sha256": {
+          "description": "SHA-256 hex digest computed on the final chunk",
+          "display_as": "SHA-256",
+          "type": "string"
+        }
+      }
+    },
+    {
+      "action": "run",
+      "description": "Start the job's helper under a supervisor that stops it at its deadline",
+      "display": "always",
+      "input": {
+        "job": {
+          "prompt": "Job",
+          "description": "The job, 16 lowercase hex characters chosen by the caller",
+          "type": "string",
+          "validation": "\\A[0-9a-f]{16}\\z",
+          "maxlength": 16,
+          "optional": false
+        },
+        "timeout": {
+          "prompt": "Timeout",
+          "description": "Seconds the helper may run before the supervisor stops it, at least 1",
+          "type": "integer",
+          "optional": false
+        }
+      },
+      "output": {
+        "started": {
+          "description": "Unix time at which the supervisor was started",
+          "display_as": "Started",
+          "type": "integer"
+        }
+      }
+    },
+    {
+      "action": "status",
+      "description": "Report whether the job's run has ended and how",
+      "display": "always",
+      "input": {
+        "job": {
+          "prompt": "Job",
+          "description": "The job, 16 lowercase hex characters chosen by the caller",
+          "type": "string",
+          "validation": "\\A[0-9a-f]{16}\\z",
+          "maxlength": 16,
+          "optional": false
+        }
+      },
+      "output": {
+        "completed": {
+          "description": "Whether the run has ended",
+          "display_as": "Completed",
+          "type": "boolean"
+        },
+        "exitcode": {
+          "description": "Exit code of a helper that ended by itself",
+          "display_as": "Exit Code",
+          "type": "integer"
+        },
+        "timed_out": {
+          "description": "Whether the supervisor stopped the helper at its deadline",
+          "display_as": "Timed Out",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why a completed run has no exit code",
+          "display_as": "Error",
+          "type": "string"
+        },
+        "stdout_size": {
+          "description": "Size of the helper's stdout in bytes",
+          "display_as": "Stdout Size",
+          "type": "integer"
+        },
+        "stderr_size": {
+          "description": "Size of the helper's stderr in bytes",
+          "display_as": "Stderr Size",
+          "type": "integer"
+        },
+        "runtime": {
+          "description": "Seconds from the start of the run to its result, or to now while it runs",
+          "display_as": "Runtime",
+          "type": "number"
+        }
+      }
+    }
+  ]
+}

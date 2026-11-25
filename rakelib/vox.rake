@@ -14,5 +14,7 @@ namespace :vox do
     abort "#{version.inspect} is not a version in x.y.z form" unless version.match?(/\A\d+\.\d+\.\d+\z/)
     puts "Setting version to #{version}"
     set_version('metadata.json', /("version": ")[^"]+(")/, version)
+    set_version('files/mcollective/agent/openbolt_apply.ddl', /(:version\s+=> ")[^"]+(")/, version)
+    set_version('files/mcollective/agent/openbolt_apply.json', /("version": ")[^"]+(")/, version)
   end
 end
