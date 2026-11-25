@@ -145,7 +145,7 @@ action "run", :description => "Start the job's helper under a supervisor that st
 
   input :timeout,
         :prompt      => "Timeout",
-        :description => "Seconds the helper may run before the supervisor stops it, at least 1",
+        :description => "Seconds the helper may run before the supervisor stops it, at least 1 and at most 2147483647",
         :type        => :integer,
         :optional    => false
 

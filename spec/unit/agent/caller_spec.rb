@@ -37,4 +37,18 @@ RSpec.describe 'the openbolt_apply caller check' do
       expect(job_contents).to eq(contents)
     end
   end
+
+  describe 'run' do
+    it 'refuses a job that could run from another caller with Aborted and changes nothing' do
+      run_agent('put', { job: job, name: 'helper', offset: 5, data: chunk(' world'), final: true, sha256: sha256('hello world') }, root: root)
+      put_file('arguments', '{}')
+      contents = job_contents
+
+      reply = run_agent('run', { job: job, timeout: 30 }, callerid: other_caller, root: root)
+
+      expect(reply.statuscode).to eq(1)
+      expect(reply.statusmsg).to include(job, 'another caller')
+      expect(job_contents).to eq(contents)
+    end
+  end
 end

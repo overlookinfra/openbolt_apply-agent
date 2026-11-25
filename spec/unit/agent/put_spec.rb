@@ -159,6 +159,19 @@ RSpec.describe 'the openbolt_apply agent put action' do
     end
   end
 
+  describe 'a job that has started' do
+    it 'refuses the first chunk of another file and writes nothing' do
+      run_helper('prints_and_exits')
+
+      reply = run_agent('put', chunk_request(name: 'plugins'), root: root)
+      wait_for_result
+
+      expect(reply.statuscode).to eq(1)
+      expect(reply.statusmsg).to include(job, 'has started')
+      expect(File.exist?(File.join(job_dir, 'plugins.part'))).to be(false)
+    end
+  end
+
   describe 'the chunk data' do
     it 'rejects data that is not base64 and creates nothing' do
       reply = run_agent('put', chunk_request(data: 'not base64!'), root: root)

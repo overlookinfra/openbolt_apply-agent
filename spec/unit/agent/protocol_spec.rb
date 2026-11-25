@@ -67,15 +67,18 @@ RSpec.describe 'the openbolt_apply protocol' do
   describe 'the process output' do
     # The server logs stdout at INFO and stderr at ERROR, so a request that
     # succeeds writes nothing to either.
-    it 'stays quiet for a successful put' do
+    it 'stays quiet for a successful put and run, and so does the supervisor of the run' do
       replies = [
-        run_agent('put', { 'job' => job, 'name' => 'helper', 'offset' => 0, 'data' => chunk('hello'), 'final' => true, 'sha256' => sha256('hello') },
-          root: root),
+        put_file('helper', 'exit 0'),
+        put_file('arguments', '{}'),
+        run_agent('run', { 'job' => job, 'timeout' => 30 }, root: root),
       ]
+      wait_for_result
 
-      expect(replies.map(&:statuscode)).to eq([0])
+      expect(replies.map(&:statuscode)).to eq([0, 0, 0])
       expect(replies.map(&:stdout)).to all(be_empty)
       expect(replies.map(&:stderr)).to all(be_empty)
+      expect(File.read(File.join(job_dir, 'supervisor_stderr'))).to be_empty
     end
   end
 end

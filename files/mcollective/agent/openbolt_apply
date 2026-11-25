@@ -13,7 +13,9 @@
 # a Ruby startup, since the script loads only the standard library.
 
 require 'digest'
+require 'etc'
 require 'json'
+require 'rbconfig'
 
 module OpenboltApply
   ACTIVATION_PROTOCOL = 'io.choria.mcorpc.external.v1.activation_request'
@@ -22,6 +24,10 @@ module OpenboltApply
 
   # The files a job receives through put, by the name the caller gives each.
   FILES = { 'helper' => 'helper.rb', 'arguments' => 'arguments.json', 'plugins' => 'plugins.tgz' }.freeze
+
+  # The interpreter the agent runs under also starts the supervisor and the
+  # helper.
+  RUBY = RbConfig.ruby
 
   # Ruby defines File::NOFOLLOW only where open(2) has O_NOFOLLOW, which
   # Windows does not, so there the flag is absent and every open follows
@@ -99,6 +105,7 @@ module OpenboltApply
       raise Failure.new(MISSING_DATA, 'The sha256 input is required with final') if final && digest.nil?
 
       record = job_record(job)
+      raise Failure.new(ABORTED, "The job #{job} has started, so it takes no more files") if record&.key?('started')
       raise Failure.new(ABORTED, "#{destination} is already complete, so it is not put again") if File.exist?(destination)
 
       content = decode_chunk(@data.fetch('data'))
@@ -134,8 +141,43 @@ module OpenboltApply
       written
     end
 
+    # Starts the supervisor, which runs the job's helper until it ends or its
+    # deadline passes, and records the start in the job's record.
+    #
+    # @return [Hash] started, as the DDL declares
     def run
-      not_implemented
+      job = job_input
+      directory = File.join(ROOT, job)
+      timeout = @data.fetch('timeout')
+      raise Failure.new(INVALID_DATA, 'The timeout input must be at least 1') if timeout < 1
+
+      # The server takes a whole number in float form for an integer. The
+      # largest 32-bit integer is the most a timeout can be.
+      timeout = [timeout.to_i, (2**31) - 1].min
+
+      record = existing_job_record(job)
+      raise Failure.new(ABORTED, "The job #{job} has started already") if record.key?('started')
+
+      FILES.values_at('helper', 'arguments').each do |name|
+        raise Failure.new(ABORTED, "The job #{job} has no complete #{name}, so it cannot run") unless File.exist?(File.join(directory, name))
+      end
+      # A job needs no plugins, but plugins whose upload began have to be
+      # complete.
+      raise Failure.new(ABORTED, "The job #{job} has no complete plugins.tgz, so it cannot run") if File.exist?(File.join(directory, 'plugins.part'))
+      # The helper finds the commands beside its Ruby first on PATH. The
+      # server sets no HOME, and Puppet resolves its user directories with it.
+      environment = { 'PATH' => [RbConfig::CONFIG['bindir'], ENV.fetch('PATH')].join(File::PATH_SEPARATOR) }
+      environment['HOME'] = Etc.getpwuid(Process.uid).dir unless ENV.key?('HOME')
+      # The record keeps the start with its fraction of a second, so status can
+      # report the runtime to the hundredth. The reply has it in whole seconds.
+      started = Time.now
+      # The server closes the agent's pipes when the agent exits, so the
+      # supervisor writes to a file or nowhere. It and the helper run in /,
+      # which stays when cleanup removes the job directory.
+      pid = Process.spawn(environment, RUBY, '--disable-gems', File.expand_path(__FILE__), 'supervise', directory, timeout.to_s,
+        in: File::NULL, out: File::NULL, err: File.join(directory, 'supervisor_stderr'), chdir: '/', pgroup: true)
+      OpenboltApply.write_json(File.join(directory, 'job.json'), record.merge('started' => started.to_f, 'timeout' => timeout, 'pid' => pid))
+      { 'started' => started.to_i }
     end
 
     def status
@@ -166,9 +208,18 @@ module OpenboltApply
       nil
     end
 
+    # @param job [String] The job input
+    # @return [Hash] The record in job.json
+    # @raise [Failure] When the job does not exist or another caller created it
+    def existing_job_record(job)
+      record = job_record(job)
+      raise Failure.new(ABORTED, "The job #{job} does not exist") if record.nil?
+
+      record
+    end
+
     # Creates the job directory with its record, after the root when the
-    # root does not exist yet. The record is written to another name and
-    # renamed, so a reader never sees half of it.
+    # root does not exist yet.
     #
     # @param directory [String] The job directory
     def create_job(directory)
@@ -178,9 +229,7 @@ module OpenboltApply
       end
 
       Dir.mkdir(directory, 0o700)
-      record_path = File.join(directory, 'job.json')
-      File.write("#{record_path}.tmp", JSON.generate('callerid' => @callerid, 'created' => Time.now.to_i))
-      File.rename("#{record_path}.tmp", record_path)
+      OpenboltApply.write_json(File.join(directory, 'job.json'), 'callerid' => @callerid, 'created' => Time.now.to_i)
     end
 
     # The first chunk creates the file and only a new one, so nothing
@@ -269,12 +318,103 @@ module OpenboltApply
     end
   end
 
+  # Runs a job's helper until it ends by itself, its deadline passes, or a
+  # stop file asks for its end, and records how it ended.
+  class Supervisor
+    # @param directory [String] The job directory, which the run action checked
+    # @param timeout [Integer] The seconds the helper may run
+    def initialize(directory, timeout)
+      @directory = directory
+      @timeout = timeout
+    end
+
+    def run
+      begin
+        helper = Process.spawn(RUBY, '-EUTF-8', File.join(@directory, FILES.fetch('helper')),
+          in: File.join(@directory, FILES.fetch('arguments')), out: File.join(@directory, 'stdout'),
+          err: File.join(@directory, 'stderr'), pgroup: true)
+      rescue SystemCallError => e
+        return finish('error' => "The helper could not be started: #{e.class}: #{e.message}")
+      end
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @timeout
+      reason = nil
+      # The helper's exit comes before the reason to stop it, so a helper
+      # that ended by itself in the last half second keeps its exit code.
+      until (waited = Process.wait2(helper, Process::WNOHANG)) || reason
+        sleep 0.5
+        reason = :deadline if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+        reason ||= :request if File.exist?(File.join(@directory, 'stop'))
+      end
+      if waited
+        helper_status = waited.last
+        return finish('exitcode' => helper_status.exitstatus) if helper_status.exitstatus
+
+        return finish('error' => "The helper was ended by signal #{helper_status.termsig}")
+      end
+
+      # TERM lets the helper leave through its ensure blocks, which KILL does
+      # not. KILL follows 5 seconds later, before the helper is collected, so
+      # its id still names its group and the KILL reaches what is left of it.
+      Process.kill('-TERM', helper)
+      sleep 5
+      Process.kill('-KILL', helper)
+      waited = Process.wait2(helper)
+      return finish('error' => "The helper was stopped after #{@timeout} seconds", 'timed_out' => true) if reason == :deadline
+
+      finish('error' => 'The helper was stopped on request')
+    ensure
+      # A supervisor that ends any other way, as on a signal, takes the helper
+      # with it, so no helper runs on without a deadline.
+      if helper && !waited
+        Process.kill('-KILL', helper)
+        Process.wait2(helper)
+      end
+    end
+
+    private
+
+    # Removes the inputs, which contain the catalog, before the result
+    # exists, so a finished run never keeps them. An input that cannot be
+    # removed is reported on stderr, and the result is written all the same.
+    #
+    # @param result [Hash] How the run ended
+    def finish(result)
+      # A process that the helper started can still have an input open for a
+      # moment, so we retry the removal for up to 5 seconds.
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+      FILES.values_at('arguments', 'plugins').each do |name|
+        path = File.join(@directory, name)
+        File.delete(path)
+      rescue Errno::ENOENT
+        # Nothing to remove if the file isn't there
+      rescue SystemCallError => e
+        if Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+          sleep 0.1
+          retry
+        end
+        warn "The openbolt_apply supervisor could not remove #{path}: #{e.class}: #{e.message}"
+      end
+
+      OpenboltApply.write_json(File.join(@directory, 'result.json'), result)
+    end
+  end
+
   # @param statuscode [Integer]
   # @param message [String]
   # @param data [Hash]
   # @return [Hash] A reply without a result, as the server reads it
   def self.failure_reply(statuscode, message, data = {})
     { 'statuscode' => statuscode, 'statusmsg' => message.scrub, 'data' => data }
+  end
+
+  # Writes JSON to another name and renames it to the path, so a reader
+  # never sees half of it.
+  #
+  # @param path [String]
+  # @param object [Hash]
+  def self.write_json(path, object)
+    File.write("#{path}.tmp", JSON.generate(object))
+    File.rename("#{path}.tmp", path)
   end
 
   # Reads the request the server named, runs it, and writes the reply.
@@ -296,4 +436,12 @@ module OpenboltApply
   end
 end
 
-OpenboltApply.run(ENV) if __FILE__ == $PROGRAM_NAME
+if __FILE__ == $PROGRAM_NAME
+  # The run action starts this file again with supervise, the job directory,
+  # and the timeout in seconds.
+  if ARGV.first == 'supervise'
+    OpenboltApply::Supervisor.new(ARGV[1], Integer(ARGV[2])).run
+  else
+    OpenboltApply.run(ENV)
+  end
+end

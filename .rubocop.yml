@@ -49,6 +49,12 @@ RSpec/DescribeClass:
 RSpec/ExampleLength:
   Enabled: false
 
+# The helper scripts are programs that the specs put into a job, and the
+# specs read what they print.
+RSpec/Output:
+  Exclude:
+    - 'spec/support/helpers/**/*'
+
 RSpec/IndexedLet:
   Enabled: false
 

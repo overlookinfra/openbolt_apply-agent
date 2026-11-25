@@ -59,7 +59,9 @@ on Windows nodes. `cleanup` removes it. A controller that stops in the
 middle of a job, as OpenBolt does on Ctrl+C, leaves the directory on the
 node, and nothing sweeps it. Such a directory contains the helper script,
 its output, and the job's records. It also contains the arguments and the
-plugins when the helper never ran or its supervisor ended without a result.
+plugins when the helper never ran, when its supervisor ended without a
+result, or when its supervisor could not remove them, which it reports in
+the job's supervisor_stderr.
 
 ## Releasing
 
