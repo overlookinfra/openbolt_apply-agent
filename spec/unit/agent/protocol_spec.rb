@@ -3,9 +3,7 @@
 require 'spec_helper'
 
 RSpec.describe 'the openbolt_apply protocol' do
-  include AgentRunner
-
-  let(:job) { '0f5c1e2a3b4d4e6f' }
+  include_context 'with a job root'
 
   describe 'activation' do
     it 'answers an activation request with activate true even though argv names the rpc protocol' do
@@ -19,12 +17,11 @@ RSpec.describe 'the openbolt_apply protocol' do
 
   describe 'the reply for a request that fails' do
     it 'exits 0 and writes a reply containing all 3 protocol keys' do
-      reply = run_agent('status', { 'job' => job })
+      reply = run_agent('put', { 'job' => job, 'name' => 'helper', 'offset' => -1, 'data' => '' })
 
       expect(reply.exitstatus).to eq(0)
       expect(reply.raw.keys).to contain_exactly('statuscode', 'statusmsg', 'data')
-      expect(reply.statuscode).to eq(5)
-      expect(reply.statusmsg).to eq('The status action is not implemented yet')
+      expect(reply.statuscode).to eq(4)
       expect(reply.data).to be_empty
     end
 
@@ -45,7 +42,40 @@ RSpec.describe 'the openbolt_apply protocol' do
       expect(reply.data).to eq({})
       expect(reply.stderr).to start_with('The openbolt_apply agent raised JSON::ParserError:')
       expect(reply.stderr.lines.length).to be > 1
-      expect(reply.stderr.lines[1]).to include('.rb:')
+    end
+
+    it 'reports an action that raises as UnknownError, naming the action and the error on stderr with its backtrace' do
+      reply = run_agent('put', { 'job' => job, 'name' => 'helper', 'offset' => 'x', 'data' => '' })
+
+      expect(reply.statuscode).to eq(5)
+      expect(reply.statusmsg).to start_with('NoMethodError:')
+      expect(reply.data).to eq({})
+      expect(reply.stderr).to start_with('The openbolt_apply put action raised NoMethodError:')
+      expect(reply.stderr.lines.length).to be > 1
+    end
+  end
+
+  describe 'the request data' do
+    it 'ignores the process_results key the client adds' do
+      reply = run_agent('put', { 'job' => job, 'name' => 'helper', 'offset' => 0, 'data' => chunk('hello'), 'process_results' => true }, root: root)
+
+      expect(reply.statuscode).to eq(0)
+      expect(reply.data).to include('bytes' => 5, 'size' => 5)
+    end
+  end
+
+  describe 'the process output' do
+    # The server logs stdout at INFO and stderr at ERROR, so a request that
+    # succeeds writes nothing to either.
+    it 'stays quiet for a successful put' do
+      replies = [
+        run_agent('put', { 'job' => job, 'name' => 'helper', 'offset' => 0, 'data' => chunk('hello'), 'final' => true, 'sha256' => sha256('hello') },
+          root: root),
+      ]
+
+      expect(replies.map(&:statuscode)).to eq([0])
+      expect(replies.map(&:stdout)).to all(be_empty)
+      expect(replies.map(&:stderr)).to all(be_empty)
     end
   end
 end

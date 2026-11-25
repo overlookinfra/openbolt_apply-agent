@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'digest'
 require 'json'
 require 'open3'
 require 'rbconfig'
@@ -16,14 +17,15 @@ module AgentRunner
 
   # request_body replaces the generated request file with the given text.
   # The settings path the server names points at nothing, since the agent
-  # reads no settings.
-  def run_agent(action, data, protocol: RPC_PROTOCOL, request_body: nil)
+  # reads no settings. With a root, the launcher runs the agent with that
+  # job root in place of its own.
+  def run_agent(action, data, protocol: RPC_PROTOCOL, request_body: nil, callerid: 'choria=tester.mcollective', root: nil)
     Dir.mktmpdir('openbolt_apply-spec') do |dir|
       request_path = File.join(dir, 'request.json')
       reply_path = File.join(dir, 'reply.json')
       facts_path = File.join(dir, 'facts.json')
       File.write(facts_path, '{}')
-      File.write(request_path, request_body || JSON.generate(request(action, data)))
+      File.write(request_path, request_body || JSON.generate(request(action, data, callerid)))
       env = {
         'CHORIA_EXTERNAL_REQUEST' => request_path,
         'CHORIA_EXTERNAL_REPLY' => reply_path,
@@ -32,7 +34,8 @@ module AgentRunner
         'CHORIA_EXTERNAL_FACTS' => facts_path,
         'PATH' => ENV.fetch('PATH', ''),
       }
-      stdout, stderr, status = Open3.capture3(env, RbConfig.ruby, '--disable-gems', AGENT, request_path, reply_path,
+      program = root ? [LAUNCHER, AGENT, root] : [AGENT]
+      stdout, stderr, status = Open3.capture3(env, RbConfig.ruby, '--disable-gems', *program, request_path, reply_path,
         RPC_PROTOCOL, unsetenv_others: true, chdir: Dir.tmpdir)
       reply = File.exist?(reply_path) ? JSON.parse(File.read(reply_path)) : {}
       Reply.new(statuscode: reply['statuscode'], statusmsg: reply['statusmsg'], data: reply['data'], raw: reply,
@@ -40,7 +43,7 @@ module AgentRunner
     end
   end
 
-  def request(action, data)
+  def request(action, data, callerid)
     {
       '$schema' => 'https://choria.io/schemas/mcorpc/external/v1/rpc_request.json',
       'protocol' => RPC_PROTOCOL,
@@ -48,11 +51,24 @@ module AgentRunner
       'action' => action,
       'requestid' => SecureRandom.hex(16),
       'senderid' => 'tester.example.net',
-      'callerid' => 'choria=tester.mcollective',
+      'callerid' => callerid,
       'collective' => 'mcollective',
       'ttl' => 60,
       'msgtime' => Time.now.to_i,
       'data' => data,
     }
+  end
+
+  # Chunk data as put receives it.
+  def chunk(bytes)
+    [bytes].pack('m0')
+  end
+
+  def sha256(bytes)
+    Digest::SHA256.hexdigest(bytes)
+  end
+
+  def mode_of(path)
+    format('%04o', File.lstat(path).mode & 0o7777)
   end
 end

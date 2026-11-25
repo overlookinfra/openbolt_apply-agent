@@ -12,10 +12,21 @@
 # ERROR. The interpreter starts without rubygems, which is most of the time of
 # a Ruby startup, since the script loads only the standard library.
 
+require 'digest'
 require 'json'
 
 module OpenboltApply
   ACTIVATION_PROTOCOL = 'io.choria.mcorpc.external.v1.activation_request'
+
+  ROOT = '/opt/puppetlabs/mcollective/openbolt_apply-jobs'
+
+  # The files a job receives through put, by the name the caller gives each.
+  FILES = { 'helper' => 'helper.rb', 'arguments' => 'arguments.json', 'plugins' => 'plugins.tgz' }.freeze
+
+  # Ruby defines File::NOFOLLOW only where open(2) has O_NOFOLLOW, which
+  # Windows does not, so there the flag is absent and every open follows
+  # links, as the rest of Windows does.
+  NOFOLLOW = File.const_defined?(:NOFOLLOW) ? File::NOFOLLOW : 0
 
   OK = 0
   ABORTED = 1
@@ -42,21 +53,85 @@ module OpenboltApply
     # @param request [Hash] The parsed request
     def initialize(request)
       @action = request['action']
+      @data = request.fetch('data')
+      @callerid = request.fetch('callerid')
     end
 
-    # @return [Hash] The reply with its status code, status message, and data
+    # A SystemCallError is the operating system refusing a filesystem
+    # request, such as a missing parent, a permission, a full or read-only
+    # filesystem, or a name too long. The caller has to act on it, so it
+    # answers Aborted with its class and the system's message. Any other
+    # exception is an agent bug. It answers UnknownError with its class and
+    # message and logs its backtrace for the server.
+    #
+    # @return [Hash] The reply with its status code, status message and data
     def reply
       return OpenboltApply.failure_reply(UNKNOWN_ACTION, "Unknown action #{@action.inspect}") unless ACTIONS.include?(@action)
 
       { 'statuscode' => OK, 'statusmsg' => 'OK', 'data' => method(@action).call }
     rescue Failure => e
       OpenboltApply.failure_reply(e.statuscode, e.message, e.data)
+    rescue SystemCallError => e
+      OpenboltApply.failure_reply(ABORTED, "#{e.class}: #{e.message}")
+    rescue StandardError => e
+      warn "The openbolt_apply #{@action} action raised #{e.class}: #{e.message}\n#{e.backtrace.join("\n")}"
+      OpenboltApply.failure_reply(UNKNOWN_ERROR, "#{e.class}: #{e.message}")
     end
 
     private
 
+    # Writes one chunk to the part file of a job file. The final chunk
+    # verifies the file and renames it to its name in the job. The first
+    # chunk of the first file creates the job for the caller.
+    #
+    # @return [Hash] bytes, size, and sha256
     def put
-      not_implemented
+      job = job_input
+      name = @data.fetch('name')
+      raise Failure.new(INVALID_DATA, 'The name input must be helper, arguments, or plugins') unless FILES.key?(name)
+
+      directory = File.join(ROOT, job)
+      destination = File.join(directory, FILES.fetch(name))
+      path = File.join(directory, "#{name}.part")
+      offset = integer_input('offset')
+      final = @data.fetch('final', false)
+      digest = @data['sha256']
+      raise Failure.new(MISSING_DATA, 'The sha256 input is required with final') if final && digest.nil?
+
+      record = job_record(job)
+      raise Failure.new(ABORTED, "#{destination} is already complete, so it is not put again") if File.exist?(destination)
+
+      content = decode_chunk(@data.fetch('data'))
+      create_job(directory) if record.nil? && offset.zero?
+      file = open_temp_file(path, offset)
+      begin
+        raise Failure.new(INVALID_DATA, "#{path} is #{file.size} bytes, so a chunk before offset #{offset} was lost") if file.size < offset
+
+        file.seek(offset)
+        file.write(content)
+        file.flush
+        written = { 'bytes' => content.bytesize, 'size' => file.size, 'sha256' => nil }
+        if final
+          written['sha256'] = verify_file(file, destination, digest)
+        end
+        file.close
+        File.rename(path, destination) if final
+      rescue StandardError
+        # OpenBolt drops a node at its first failure and resends no
+        # chunk, so nothing completes the partial file. Windows refuses to
+        # remove an open file, so the close comes first. A close that fails
+        # to flush a buffered write raises again and must not keep the file.
+        begin
+          file.close
+        rescue SystemCallError
+          # The descriptor is closed either way.
+        end
+        # fileutils is loaded only where it is used, since it takes a while to load.
+        require 'fileutils'
+        FileUtils.rm_f(path)
+        raise
+      end
+      written
     end
 
     def run
@@ -77,6 +152,120 @@ module OpenboltApply
 
     def not_implemented
       raise Failure.new(UNKNOWN_ERROR, "The #{@action} action is not implemented yet")
+    end
+
+    # @param job [String] The job input
+    # @return [Hash, nil] The record in job.json, or nil when the job does not exist
+    # @raise [Failure] When another caller created the job
+    def job_record(job)
+      record = JSON.parse(File.read(File.join(ROOT, job, 'job.json'), encoding: Encoding::UTF_8))
+      raise Failure.new(ABORTED, "The job #{job} belongs to another caller") unless record['callerid'] == @callerid
+
+      record
+    rescue Errno::ENOENT
+      nil
+    end
+
+    # Creates the job directory with its record, after the root when the
+    # root does not exist yet. The record is written to another name and
+    # renamed, so a reader never sees half of it.
+    #
+    # @param directory [String] The job directory
+    def create_job(directory)
+      unless File.directory?(ROOT)
+        require 'fileutils'
+        FileUtils.mkdir_p(ROOT, mode: 0o700)
+      end
+
+      Dir.mkdir(directory, 0o700)
+      record_path = File.join(directory, 'job.json')
+      File.write("#{record_path}.tmp", JSON.generate('callerid' => @callerid, 'created' => Time.now.to_i))
+      File.rename("#{record_path}.tmp", record_path)
+    end
+
+    # The first chunk creates the file and only a new one, so nothing
+    # already at the name is used. Each later chunk opens the file the
+    # earlier ones left and follows no link put in its place.
+    #
+    # @param path [String] The temporary file
+    # @param offset [Integer] The offset the chunk starts at
+    # @return [File] The file, open for writing
+    # @raise [Failure] When a later chunk finds no file
+    def open_temp_file(path, offset)
+      return File.new(path, File::RDWR | File::CREAT | File::EXCL | File::BINARY, 0o600) if offset.zero?
+
+      begin
+        File.new(path, File::RDWR | NOFOLLOW | File::BINARY)
+      rescue Errno::ENOENT => e
+        raise Failure.new(INVALID_DATA, "#{path} does not exist, so an earlier chunk was lost (#{e.class}: #{e.message})")
+      end
+    end
+
+    # The digest reads the open handle, never another file at the path.
+    #
+    # @param file [File] The open temporary file
+    # @param destination [String] For messages
+    # @param digest [String] The sha256 the caller sent
+    # @return [String] The digest computed
+    # @raise [Failure] When the digests differ
+    def verify_file(file, destination, digest)
+      file.rewind
+      _size, actual = digest_io(file)
+      raise Failure.new(ABORTED, "Checksum mismatch for #{destination}: expected #{digest}, got #{actual}", 'sha256' => actual) unless actual == digest
+
+      actual
+    end
+
+    # Chunk data is sent base64 encoded in both directions.
+    #
+    # @param data [String] Base64
+    # @return [String] The bytes
+    # @raise [Failure] When the data is not valid base64
+    def decode_chunk(data)
+      data.unpack1('m0')
+    rescue ArgumentError => e
+      raise Failure.new(INVALID_DATA, "The data is not valid base64 (#{e.class}: #{e.message})")
+    end
+
+    # The size and SHA-256 digest of an already open file handle.
+    #
+    # @param file [File]
+    # @return [Array(Integer, String)] The bytes digested and the hex digest
+    def digest_io(file)
+      digest = Digest::SHA256.new
+      size = 0
+      while (chunk = file.read(65_536))
+        digest.update(chunk)
+        size += chunk.bytesize
+      end
+      [size, digest.hexdigest]
+    end
+
+    # Inputs
+
+    # The server validates every input against the DDL before the agent
+    # starts, so the checks here are the ones the DDL can't express, plus
+    # the inputs that become paths, which are checked again on purpose.
+
+    # The DDL sets no lower bound on an integer.
+    #
+    # @param key [String] The input's name
+    # @return [Integer]
+    # @raise [Failure] For a negative value
+    def integer_input(key)
+      value = @data.fetch(key)
+      raise Failure.new(INVALID_DATA, "The #{key} input must be at least 0") if value.negative?
+
+      value
+    end
+
+    # @return [String] The job input, which names the job's directory
+    # @raise [Failure] For anything but 16 lowercase hex characters
+    def job_input
+      job = @data.fetch('job')
+      raise Failure.new(INVALID_DATA, 'The job input must be 16 lowercase hex characters') unless job.match?(/\A[0-9a-f]{16}\z/)
+
+      job
     end
   end
 
