@@ -110,6 +110,19 @@ RSpec.describe 'the openbolt_apply agent on Windows, in process' do
       expect(spawned.first['PATH']).to eq(['/install/puppet/bin', '/install/bin', '/usr/bin'].join(File::PATH_SEPARATOR))
     end
 
+    it 'opens the files for the stdout and stderr of the helper with the binary flag, which makes Ruby share them with a reader on Windows' do
+      FileUtils.mkdir_p(job_dir)
+      # The flag is 0 on this host, where its absence would go unnoticed.
+      stub_const('File::BINARY', 0x8000)
+      spawned = stub_spawn
+      allow(Process).to receive(:wait2).and_return([4242, instance_double(Process::Status, exitstatus: 0)])
+
+      OpenboltApply::Supervisor.new(job_dir, 30).run
+
+      flags = File::WRONLY | File::CREAT | File::TRUNC | File::BINARY
+      expect(spawned.last).to include(out: [File.join(job_dir, 'stdout'), flags, 0o644], err: [File.join(job_dir, 'stderr'), flags, 0o644])
+    end
+
     it 'starts the helper in a new process group and stops it with taskkill at once, with no signal, also when taskkill fails' do
       FileUtils.mkdir_p(job_dir)
       File.write(File.join(job_dir, 'stop'), '')

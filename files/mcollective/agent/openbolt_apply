@@ -473,10 +473,15 @@ module OpenboltApply
     end
 
     def run
+      # On Windows, File::BINARY makes Ruby open the stdout and stderr files
+      # itself, with sharing that lets the output action read them while the
+      # helper writes.
+      output_flags = File::WRONLY | File::CREAT | File::TRUNC | File::BINARY
       begin
         helper = Process.spawn(RUBY, '-EUTF-8', File.join(@directory, FILES.fetch('helper')),
-          in: File.join(@directory, FILES.fetch('arguments')), out: File.join(@directory, 'stdout'),
-          err: File.join(@directory, 'stderr'), **OpenboltApply.own_group)
+          in: File.join(@directory, FILES.fetch('arguments')),
+          out: [File.join(@directory, 'stdout'), output_flags, 0o644],
+          err: [File.join(@directory, 'stderr'), output_flags, 0o644], **OpenboltApply.own_group)
       rescue SystemCallError => e
         return finish('error' => "The helper could not be started: #{e.class}: #{e.message}")
       end
