@@ -97,6 +97,19 @@ RSpec.describe 'the openbolt_apply agent on Windows, in process' do
       expect(spawned.last).not_to include(:pgroup)
     end
 
+    it 'starts the supervisor with a PATH of the bin directory of Ruby, the bin directory of the install directory, and the PATH of the server, in that order' do
+      put_file('helper', 'exit 0')
+      put_file('arguments', '{}')
+      stub_const('RbConfig::CONFIG', RbConfig::CONFIG.merge('bindir' => '/install/puppet/bin'))
+      stub_const('ENV', { 'PATH' => '/usr/bin' })
+      spawned = stub_spawn
+
+      reply = reply_in_process('run', { 'job' => job, 'timeout' => 30 })
+
+      expect(reply['statuscode']).to eq(0)
+      expect(spawned.first['PATH']).to eq(['/install/puppet/bin', '/install/bin', '/usr/bin'].join(File::PATH_SEPARATOR))
+    end
+
     it 'starts the helper in a new process group and stops it with taskkill at once, with no signal, also when taskkill fails' do
       FileUtils.mkdir_p(job_dir)
       File.write(File.join(job_dir, 'stop'), '')

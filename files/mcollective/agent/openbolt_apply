@@ -182,8 +182,12 @@ module OpenboltApply
       # A job needs no plugins, but plugins whose upload began have to be
       # complete.
       raise Failure.new(ABORTED, "The job #{job} has no complete plugins.tgz, so it cannot run") if File.exist?(File.join(directory, 'plugins.part'))
-      # The helper finds the commands beside its Ruby first on PATH.
-      environment = { 'PATH' => [RbConfig::CONFIG['bindir'], ENV.fetch('PATH')].join(File::PATH_SEPARATOR) }
+      # The helper finds the commands beside its Ruby first on PATH. On
+      # Windows, puppet.bat and facter.bat are in the install directory's bin
+      # and not beside ruby.exe.
+      bindir = RbConfig::CONFIG['bindir']
+      own_directories = WINDOWS ? [bindir, File.expand_path('../../bin', bindir)] : [bindir]
+      environment = { 'PATH' => [*own_directories, ENV.fetch('PATH')].join(File::PATH_SEPARATOR) }
       if WINDOWS
         # Puppet builds its Windows directories from ALLUSERSPROFILE with no
         # fallback, and the helpers create temporary directories.
