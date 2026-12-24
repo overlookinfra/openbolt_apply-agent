@@ -239,7 +239,7 @@ module OpenboltApply
         # contains the replies of every target and we want to avoid the message
         # back to the controller exceeding the maximum size.
         text = File.read(File.join(directory, 'supervisor_stderr'), 4096)&.force_encoding(Encoding::UTF_8)&.scrub('?')
-        result = { 'error' => text || 'The run ended without a result, since the node restarted or the supervisor was killed' }
+        result = { 'error' => text || 'The run ended without a result, since the node restarted or the supervisor was killed. If the supervisor was killed, the helper may still be running.' }
       end
       completed = !result.nil?
       result ||= {}
@@ -551,7 +551,8 @@ module OpenboltApply
       finish('error' => 'The helper was stopped on request')
     ensure
       # A supervisor that ends any other way, as on a signal, takes the helper
-      # with it, so no helper runs on without a deadline.
+      # with it, so no helper runs on without a deadline. A supervisor that
+      # was killed cannot do that, and the error of the status action says so.
       if helper && !waited
         kill_helper(helper)
         Process.wait2(helper)

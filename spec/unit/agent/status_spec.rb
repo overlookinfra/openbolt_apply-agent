@@ -94,7 +94,7 @@ RSpec.describe 'the openbolt_apply agent status action' do
       reply = status
 
       expect(reply.data).to include('completed' => true, 'exitcode' => nil, 'timed_out' => false,
-        'error' => 'The run ended without a result, since the node restarted or the supervisor was killed')
+        'error' => 'The run ended without a result, since the node restarted or the supervisor was killed. If the supervisor was killed, the helper may still be running.')
     end
   end
 
