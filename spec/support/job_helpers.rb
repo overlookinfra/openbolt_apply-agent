@@ -23,14 +23,37 @@ module JobHelpers
     run_agent('run', { job: job, timeout: timeout }, root: root)
   end
 
+  # The file with the lock that stage_running_job takes. Closing it ends the
+  # supervisor in the eyes of the agent.
+  attr_reader :supervisor_lock
+
   # Makes a finished run look like one in progress to an agent in this
-  # process, and returns the content of the result it removed.
+  # process, which takes the lock that the supervisor had, and returns the
+  # content of the result it removed.
   def stage_running_job
     run_helper('prints_and_exits')
     result = wait_for('result.json')
     File.delete(File.join(job_dir, 'result.json'))
-    allow(Process).to receive(:kill).with(0, job_record['pid']).and_return(1)
+    @supervisor_lock = File.new(File.join(job_dir, 'supervisor_lock'))
+    @supervisor_lock.flock(File::LOCK_EX)
     result
+  end
+
+  # Ends the supervisor with a signal once it started the helper, so no
+  # result is written. The supervisor takes the helper with it on TERM, and
+  # on KILL the helper is left to this method.
+  def end_supervisor(signal)
+    helper_pid, supervisor_pid = wait_for('helper.pid').split.map(&:to_i)
+    Process.kill(signal, supervisor_pid)
+    raise "Supervisor #{supervisor_pid} is still there after #{signal}" unless gone?(supervisor_pid)
+
+    kill_and_wait(helper_pid) if signal == 'KILL'
+  end
+
+  # Gives this process the id of the supervisor in the job's record, as the
+  # system can give the id of a process that ended to another one.
+  def reuse_supervisor_id
+    File.write(File.join(job_dir, 'job.json'), JSON.generate(job_record.merge('pid' => Process.pid)))
   end
 
   # Gives an object of the agent a time of its own. Each of its sleeps

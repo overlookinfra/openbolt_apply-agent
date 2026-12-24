@@ -110,10 +110,27 @@ RSpec.describe 'the openbolt_apply agent on Windows, in process' do
       expect(spawned.first['PATH']).to eq(['/install/puppet/bin', '/install/bin', '/usr/bin'].join(File::PATH_SEPARATOR))
     end
 
+    # Gives 2 flags the values that they have on Windows. They are 0 on this
+    # host, where their absence would go unnoticed. Returns the flags that the
+    # lock file is opened with, by the name it has then. The real open gets
+    # neither of the 2.
+    def record_lock_flags
+      stub_const('File::BINARY', 0x8000)
+      stub_const('File::SHARE_DELETE', 0x20000000)
+      recorded = {}
+      [:new, :open].each do |method|
+        allow(File).to receive(method).and_call_original
+        allow(File).to receive(method).with(start_with(File.join(job_dir, 'supervisor_lock')), any_args).and_wrap_original do |original, path, flags, *mode, &block|
+          recorded[File.basename(path)] = flags
+          original.call(path, flags & ~(File::BINARY | File::SHARE_DELETE), *mode, &block)
+        end
+      end
+      recorded
+    end
+
     it 'opens the files for the stdout and stderr of the helper with the binary flag, which makes Ruby share them with a reader on Windows' do
       FileUtils.mkdir_p(job_dir)
-      # The flag is 0 on this host, where its absence would go unnoticed.
-      stub_const('File::BINARY', 0x8000)
+      record_lock_flags
       spawned = stub_spawn
       allow(Process).to receive(:wait2).and_return([4242, instance_double(Process::Status, exitstatus: 0)])
 
@@ -121,6 +138,21 @@ RSpec.describe 'the openbolt_apply agent on Windows, in process' do
 
       flags = File::WRONLY | File::CREAT | File::TRUNC | File::BINARY
       expect(spawned.last).to include(out: [File.join(job_dir, 'stdout'), flags, 0o644], err: [File.join(job_dir, 'stderr'), flags, 0o644])
+    end
+
+    it 'opens the lock file with both flags that Ruby needs to share it with a rename on Windows, in the supervisor and in status' do
+      put_file('helper', 'exit 0')
+      put_file('arguments', '{}')
+      stub_spawn
+      allow(Process).to receive(:wait2).and_return([4242, instance_double(Process::Status, exitstatus: 0)])
+      reply_in_process('run', { 'job' => job, 'timeout' => 30 })
+      recorded = record_lock_flags
+
+      OpenboltApply::Supervisor.new(job_dir, 30).run
+      reply_in_process('status', { 'job' => job })
+
+      both = File::BINARY | File::SHARE_DELETE
+      expect(recorded.transform_values { |flags| flags & both }).to eq('supervisor_lock.tmp' => both, 'supervisor_lock' => both)
     end
 
     it 'starts the helper in a new process group and stops it with taskkill at once, with no signal, also when taskkill fails' do
@@ -144,6 +176,7 @@ RSpec.describe 'the openbolt_apply agent on Windows, in process' do
     end
 
     it 'ends the helper with taskkill, with no signal, and collects it when an exception ends the supervisor while it waits, and lets the exception leave' do
+      FileUtils.mkdir_p(job_dir)
       supervisor = OpenboltApply::Supervisor.new(job_dir, 30)
       allow(supervisor).to receive(:sleep).and_raise(SignalException, 'TERM')
       allow(supervisor).to receive(:system).and_return(true)

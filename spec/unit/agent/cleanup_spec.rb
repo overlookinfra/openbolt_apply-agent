@@ -31,6 +31,16 @@ RSpec.describe 'the openbolt_apply agent cleanup action' do
       expect(File.exist?(job_dir)).to be(false)
     end
 
+    it 'removes the job once the supervisor is gone without a result' do
+      stage_running_job
+      slept = stub_time(agent) { supervisor_lock.close }
+
+      reply = agent.reply
+
+      expect(reply['data']).to eq('removed' => true)
+      expect(slept).to eq([0.1])
+    end
+
     it 'refuses after 15 seconds without a result and leaves the job with the stop file' do
       stage_running_job
       slept = stub_time(agent)
@@ -69,6 +79,21 @@ RSpec.describe 'the openbolt_apply agent cleanup action' do
     end
 
     expect(reply['data']).to eq('removed' => true)
+    expect(File.exist?(job_dir)).to be(false)
+  end
+
+  it 'removes a job whose supervisor is gone without a wait, also when another process has its id, in process' do
+    run_helper('sleeps')
+    end_supervisor('KILL')
+    reuse_supervisor_id
+    stub_const('OpenboltApply::ROOT', root)
+    agent = agent_in_process('cleanup', { 'job' => job })
+    slept = stub_time(agent)
+
+    reply = agent.reply
+
+    expect(reply['data']).to eq('removed' => true)
+    expect(slept).to be_empty
     expect(File.exist?(job_dir)).to be(false)
   end
 

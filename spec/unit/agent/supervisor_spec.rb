@@ -50,7 +50,7 @@ RSpec.describe 'the openbolt_apply supervisor' do
       run_helper('prints_and_exits', arguments: { 'stdout' => 'out' })
       wait_for_result
 
-      expect(Dir.children(job_dir)).to contain_exactly('job.json', 'helper.rb', 'stdout', 'stderr', 'supervisor_stderr', 'result.json')
+      expect(Dir.children(job_dir)).to contain_exactly('job.json', 'helper.rb', 'stdout', 'stderr', 'supervisor_stderr', 'supervisor_lock', 'result.json')
       expect(job_file('helper.rb')).to eq(File.read(File.join(JobHelpers::HELPERS_DIR, 'prints_and_exits.rb')))
       expect(job_file('stdout')).to eq('out')
     end
@@ -182,6 +182,32 @@ RSpec.describe 'the openbolt_apply supervisor' do
 
       expect(wait_for_result).to eq('error' => 'The helper was stopped on request')
       expect(gone?(wait_for('child.pid').to_i)).to be(true)
+    end
+  end
+
+  # status takes a lock file without a lock for the one of a supervisor that
+  # ended. So it gets a request here each time the supervisor opened or
+  # renamed a file, and none may find a file like that.
+  describe 'the lock it takes, in process' do
+    it 'is on its file before status can find the file, so status answers completed only with the result' do
+      put_file('helper', 'exit 0')
+      put_file('arguments', '{}')
+      stub_const('OpenboltApply::ROOT', root)
+      stub_spawn
+      allow(Process).to receive(:kill).with(0, 4242).and_return(1)
+      allow(Process).to receive(:wait2).and_return([4242, instance_double(Process::Status, exitstatus: 3)])
+      reply_in_process('run', { 'job' => job, 'timeout' => 30 })
+      answers = []
+      [:new, :rename].each do |step|
+        allow(File).to receive(step).and_wrap_original do |original, *arguments|
+          original.call(*arguments).tap { answers << reply_in_process('status', { 'job' => job })['data'].values_at('completed', 'exitcode') }
+        end
+      end
+
+      OpenboltApply::Supervisor.new(job_dir, 30).run
+
+      expect(answers.pop).to eq([true, 3])
+      expect(answers.uniq).to eq([[false, nil]])
     end
   end
 
