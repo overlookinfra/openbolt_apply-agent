@@ -12,12 +12,22 @@ load AGENT unless defined?(OpenboltApply::Agent)
 RSpec.describe 'the openbolt_apply supervisor' do
   include_context 'with a job root'
 
+  # A supervisor in this process checks its directory against this root.
+  before { stub_const('OpenboltApply::ROOT', root) }
+
   def stop
     File.write(File.join(job_dir, 'stop'), '')
   end
 
   def job_file(name)
     File.read(File.join(job_dir, name), encoding: Encoding::UTF_8)
+  end
+
+  # Starts the supervisor in a process of its own, as run does, and returns
+  # its stdout, its stderr, and its exit status.
+  def supervise(directory)
+    Open3.capture3({ 'PATH' => ENV.fetch('PATH', '') }, RbConfig.ruby, '--disable-gems', agent_with_root(root), 'supervise', directory, '30',
+      unsetenv_others: true, chdir: workdir)
   end
 
   describe 'the helper it starts' do
@@ -93,15 +103,60 @@ RSpec.describe 'the openbolt_apply supervisor' do
       put_file('helper', 'exit 0')
       put_file('plugins', 'the plugins')
 
-      # run checks the arguments file, so this starts the supervisor as run does.
-      supervised = system({ 'PATH' => ENV.fetch('PATH', '') }, RbConfig.ruby, '--disable-gems', AGENT, 'supervise', job_dir, '30',
-        unsetenv_others: true)
+      # run checks the arguments file, so it cannot start this supervisor.
+      _stdout, _stderr, exit_status = supervise(job_dir)
 
-      expect(supervised).to be(true)
+      expect(exit_status).to be_success
       result = wait_for_result
       expect(result.keys).to eq(['error'])
       expect(result['error']).to start_with('The helper could not be started: Errno::ENOENT')
       expect(Dir.children(job_dir)).not_to include('plugins.tgz')
+    end
+  end
+
+  # The supervisor removes files under its directory, so it has to refuse
+  # every directory that is not the one of a job.
+  describe 'a directory that is not the one of a job' do
+    # Puts the files of a job into the directory and expects that the
+    # supervisor refuses it and leaves exactly those files there.
+    def expect_refusal(directory)
+      path = File.expand_path(directory, workdir)
+      planted = ['helper.rb', 'arguments.json', 'plugins.tgz']
+      FileUtils.mkdir_p(path)
+      planted.each { |name| File.write(File.join(path, name), 'planted') }
+
+      _stdout, stderr, exit_status = supervise(directory)
+
+      expect(Dir.children(path)).to match_array(planted)
+      expect(stderr).to start_with("The directory #{directory.inspect} is not the directory of a job under ")
+      expect(exit_status.exitstatus).to eq(1)
+    end
+
+    it 'refuses the root itself' do
+      expect_refusal(root)
+    end
+
+    it 'refuses a directory in the root that is not named like a job' do
+      expect_refusal(File.join(root, 'backup'))
+    end
+
+    it 'refuses a relative path, also when it leads to a job' do
+      expect_refusal(File.join(File.basename(root), job))
+    end
+
+    it 'refuses a directory outside the root, also when it is named like a job' do
+      expect_refusal(File.join(workdir, job))
+    end
+
+    # An empty path leads to files in / of the machine that runs the suite.
+    # The expectations stop a supervisor that does not refuse it before it
+    # touches one.
+    it 'refuses an empty path before it opens, renames, removes, or starts anything, in process' do
+      [:new, :rename, :delete].each { |name| expect(File).not_to receive(name) }
+      expect(Process).not_to receive(:spawn)
+
+      expect { OpenboltApply::Supervisor.new('', 30).run }
+        .to raise_error(SystemExit).and output(/\AThe directory "" is not the directory of a job under /).to_stderr
     end
   end
 
@@ -192,7 +247,6 @@ RSpec.describe 'the openbolt_apply supervisor' do
     it 'is on its file before status can find the file, so status answers completed only with the result' do
       put_file('helper', 'exit 0')
       put_file('arguments', '{}')
-      stub_const('OpenboltApply::ROOT', root)
       stub_spawn
       allow(Process).to receive(:kill).with(0, 4242).and_return(1)
       allow(Process).to receive(:wait2).and_return([4242, instance_double(Process::Status, exitstatus: 3)])

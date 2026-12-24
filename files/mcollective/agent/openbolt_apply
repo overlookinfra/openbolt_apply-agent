@@ -34,6 +34,9 @@ module OpenboltApply
   # The files a job receives through put, by the name the caller gives each.
   FILES = { 'helper' => 'helper.rb', 'arguments' => 'arguments.json', 'plugins' => 'plugins.tgz' }.freeze
 
+  # The form of a job's name, which is also the name of its directory.
+  JOB_NAME = /\A[0-9a-f]{16}\z/
+
   # The interpreter the agent runs under also starts the supervisor and the
   # helper.
   RUBY = RbConfig.ruby
@@ -468,7 +471,7 @@ module OpenboltApply
     # @raise [Failure] For anything but 16 lowercase hex characters
     def job_input
       job = @data.fetch('job')
-      raise Failure.new(INVALID_DATA, 'The job input must be 16 lowercase hex characters') unless job.match?(/\A[0-9a-f]{16}\z/)
+      raise Failure.new(INVALID_DATA, 'The job input must be 16 lowercase hex characters') unless job.match?(JOB_NAME)
 
       job
     end
@@ -477,7 +480,7 @@ module OpenboltApply
   # Runs a job's helper until it ends by itself, its deadline passes, or a
   # stop file asks for its end, and records how it ended.
   class Supervisor
-    # @param directory [String] The job directory, which the run action checked
+    # @param directory [String] The job directory
     # @param timeout [Integer] The seconds the helper may run
     def initialize(directory, timeout)
       @directory = directory
@@ -485,6 +488,13 @@ module OpenboltApply
     end
 
     def run
+      # The supervisor overwrites and removes files under its directory, so it
+      # takes only the path that the run action builds for a job.
+      job = File.basename(@directory)
+      unless job.match?(JOB_NAME) && @directory == File.join(ROOT, job)
+        abort "The directory #{@directory.inspect} is not the directory of a job under #{ROOT}, so the supervisor does not run in it"
+      end
+
       # status and cleanup take the supervisor for gone once they can lock this
       # file. The system releases the lock when this process ends in any way,
       # and the helper does not inherit it. The file gets its name only with
