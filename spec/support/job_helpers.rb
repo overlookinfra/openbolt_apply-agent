@@ -33,6 +33,8 @@ module JobHelpers
   def stage_running_job
     run_helper('prints_and_exits')
     result = wait_for('result.json')
+    raise 'The supervisor is still there after its result' unless gone?(job_record['pid'])
+
     File.delete(File.join(job_dir, 'result.json'))
     @supervisor_lock = File.new(File.join(job_dir, 'supervisor_lock'))
     @supervisor_lock.flock(File::LOCK_EX)

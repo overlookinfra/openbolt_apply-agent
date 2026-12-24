@@ -159,6 +159,8 @@ RSpec.describe 'the openbolt_apply agent status action' do
 
     # The lock of this process is the one of the other request.
     it 'takes a supervisor for gone also while another request tests for it' do
+      raise 'The supervisor is still there after its result' unless gone?(job_record['pid'])
+
       File.delete(result_path)
 
       reply = File.open(lock_path) do |file|

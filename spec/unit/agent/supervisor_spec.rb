@@ -23,7 +23,7 @@ RSpec.describe 'the openbolt_apply supervisor' do
     File.read(File.join(job_dir, name), encoding: Encoding::UTF_8)
   end
 
-  # Starts the supervisor in a process of its own, as run does, and returns
+  # Starts the supervisor in a process of its own, like run does, and returns
   # its stdout, its stderr, and its exit status.
   def supervise(directory)
     Open3.capture3({ 'PATH' => ENV.fetch('PATH', '') }, RbConfig.ruby, '--disable-gems', agent_with_root(root), 'supervise', directory, '30',
@@ -242,16 +242,22 @@ RSpec.describe 'the openbolt_apply supervisor' do
 
   # status takes a lock file without a lock for the one of a supervisor that
   # ended. So it gets a request here each time the supervisor opened or
-  # renamed a file, and none may find a file like that.
+  # renamed a file, and none may find a file like that. One more request comes
+  # after a garbage collection while the helper runs.
   describe 'the lock it takes, in process' do
     it 'is on its file before status can find the file, so status answers completed only with the result' do
       put_file('helper', 'exit 0')
       put_file('arguments', '{}')
       stub_spawn
       allow(Process).to receive(:kill).with(0, 4242).and_return(1)
-      allow(Process).to receive(:wait2).and_return([4242, instance_double(Process::Status, exitstatus: 3)])
       reply_in_process('run', { 'job' => job, 'timeout' => 30 })
       answers = []
+      # A lock file that nothing refers to is closed by a garbage collection.
+      allow(Process).to receive(:wait2) do
+        GC.start
+        answers << reply_in_process('status', { 'job' => job })['data'].values_at('completed', 'exitcode')
+        [4242, instance_double(Process::Status, exitstatus: 3)]
+      end
       [:new, :rename].each do |step|
         allow(File).to receive(step).and_wrap_original do |original, *arguments|
           original.call(*arguments).tap { answers << reply_in_process('status', { 'job' => job })['data'].values_at('completed', 'exitcode') }
