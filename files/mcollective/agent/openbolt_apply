@@ -230,7 +230,9 @@ module OpenboltApply
       supervisor_gone = record.key?('started') && !supervisor_exists?(directory, record['pid'])
       result_path = File.join(directory, 'result.json')
       if File.exist?(result_path)
-        result = JSON.parse(File.read(result_path, encoding: Encoding::UTF_8))
+        # The supervisor gives this file its name with a rename too, so this
+        # open has the flags that supervisor_exists? explains.
+        result = JSON.parse(File.open(result_path, File::RDONLY | File::BINARY | File::SHARE_DELETE, encoding: Encoding::UTF_8, &:read))
         ended = File.mtime(result_path)
       elsif supervisor_gone
         # An error contains at most 4096 bytes, since one status round
