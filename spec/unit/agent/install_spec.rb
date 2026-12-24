@@ -16,6 +16,22 @@ RSpec.describe 'the openbolt_apply module as installed' do
     end
   end
 
+  # cmd.exe looks for a program that is named without a path in the current
+  # directory before PATH, and the Choria server starts the launcher in its
+  # temp directory.
+  describe 'the Windows launcher' do
+    # A for loop starts the command in its parentheses and the one behind do.
+    # echo, set, and setlocal are commands of cmd.exe itself.
+    it 'starts every program by its path and none by a bare name' do
+      lines = File.readlines("#{AGENT}.bat", chomp: true).grep_v(/\Arem /)
+      commands = lines.flat_map { |line| line.sub(/\Aif not defined \w+ /, '').sub(/\Afor .+ in \('(.+)'\) do /, "\\1\n").lines }
+      programs = commands.map { |command| command[/\A@?(\S+)/, 1] } - ['echo', 'set', 'setlocal']
+
+      expect(programs).not_to be_empty
+      expect(programs).to all(match(/\A"?%\w+%\\/))
+    end
+  end
+
   # The Puppet module installs the files data/plugin.yaml lists and no others.
   describe 'the list of files' do
     let(:plugin) { YAML.safe_load_file(File.expand_path('../../../data/plugin.yaml', __dir__)) }
