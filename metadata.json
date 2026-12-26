@@ -1,6 +1,6 @@
 {
   "name": "overlookinfra-mcollective_agent_openbolt_apply",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Overlook InfraTech",
   "license": "Apache-2.0",
   "summary": "Runs apply blocks from OpenBolt plans",

@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.1](https://github.com/overlookinfra/openbolt_apply-agent/tree/1.0.1) (2026-12-26)
+
+[Full Changelog](https://github.com/overlookinfra/openbolt_apply-agent/compare/1.0.0...1.0.1)
+
+**Fixed bugs:**
+
+- Name reg.exe by its path, and tell a live supervisor from a reused process id [\#8](https://github.com/overlookinfra/openbolt_apply-agent/pull/8) ([nmburgan](https://github.com/nmburgan))
+
 ## [1.0.0](https://github.com/overlookinfra/openbolt_apply-agent/tree/1.0.0) (2026-12-23)
 
 [Full Changelog](https://github.com/overlookinfra/openbolt_apply-agent/compare/3d7f9b1dccf8a88efe95400f263b03fad20df732...1.0.0)
