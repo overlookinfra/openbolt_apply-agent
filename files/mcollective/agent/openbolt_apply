@@ -34,6 +34,9 @@ module OpenboltApply
   # The files a job receives through put, by the name the caller gives each.
   FILES = { 'helper' => 'helper.rb', 'arguments' => 'arguments.json', 'plugins' => 'plugins.tgz' }.freeze
 
+  # The form of a job's name, which is also the name of its directory.
+  JOB_NAME = /\A[0-9a-f]{16}\z/
+
   # The interpreter the agent runs under also starts the supervisor and the
   # helper.
   RUBY = RbConfig.ruby
@@ -224,17 +227,19 @@ module OpenboltApply
       # that check and then checking if the supervisor exists, the supervisor finished
       # and wrote the results. That would look like the scenario where the supervisor
       # died without any results.
-      supervisor_gone = record.key?('started') && !supervisor_exists?(record['pid'])
+      supervisor_gone = record.key?('started') && !supervisor_exists?(directory, record['pid'])
       result_path = File.join(directory, 'result.json')
       if File.exist?(result_path)
-        result = JSON.parse(File.read(result_path, encoding: Encoding::UTF_8))
+        # The supervisor gives this file its name with a rename too, so this
+        # open has the flags that supervisor_exists? explains.
+        result = JSON.parse(File.open(result_path, File::RDONLY | File::BINARY | File::SHARE_DELETE, encoding: Encoding::UTF_8, &:read))
         ended = File.mtime(result_path)
       elsif supervisor_gone
         # An error contains at most 4096 bytes, since one status round
         # contains the replies of every target and we want to avoid the message
         # back to the controller exceeding the maximum size.
         text = File.read(File.join(directory, 'supervisor_stderr'), 4096)&.force_encoding(Encoding::UTF_8)&.scrub('?')
-        result = { 'error' => text || 'The run ended without a result, since the node restarted or the supervisor was killed' }
+        result = { 'error' => text || 'The run ended without a result, since the node restarted or the supervisor was killed. If the supervisor was killed, the helper may still be running.' }
       end
       completed = !result.nil?
       result ||= {}
@@ -288,12 +293,12 @@ module OpenboltApply
         {}
       end
       result_path = File.join(directory, 'result.json')
-      if record.key?('started') && !File.exist?(result_path) && supervisor_exists?(record['pid'])
+      if record.key?('started') && !File.exist?(result_path) && supervisor_exists?(directory, record['pid'])
         File.write(File.join(directory, 'stop'), '')
         # The supervisor takes 5 seconds to stop a helper, and cleanup waits
         # at most 15 seconds for it.
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 15
-        until File.exist?(result_path) || !supervisor_exists?(record['pid'])
+        until File.exist?(result_path) || !supervisor_exists?(directory, record['pid'])
           if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
             raise Failure.new(ABORTED, "The job #{job} has no result 15 seconds after the stop request and its helper may still be running, so #{directory} is not being removed.")
           end
@@ -319,11 +324,23 @@ module OpenboltApply
       { 'removed' => true }
     end
 
-    # Only a missing process counts as gone. The id is never signaled.
+    # The supervisor keeps a lock on its file until it ends, so a process that
+    # got its id later is not taken for it. Until the supervisor has its lock,
+    # the file does not exist, and only a missing process counts as gone. The
+    # id is never signaled.
     #
+    # @param directory [String] The job directory
     # @param pid [Integer] The supervisor's process id from the job's record
     # @return [Boolean]
-    def supervisor_exists?(pid)
+    def supervisor_exists?(directory, pid)
+      lock_path = File.join(directory, 'supervisor_lock')
+      if File.exist?(lock_path)
+        # 2 requests at the same time can both get a shared lock. On Windows,
+        # the rename still has the file open for a moment after the file got
+        # its name, and an open without File::SHARE_DELETE fails then.
+        return File.open(lock_path, File::RDONLY | File::BINARY | File::SHARE_DELETE) { |file| !file.flock(File::LOCK_SH | File::LOCK_NB) }
+      end
+
       Process.kill(0, pid)
       true
     rescue Errno::EPERM
@@ -456,7 +473,7 @@ module OpenboltApply
     # @raise [Failure] For anything but 16 lowercase hex characters
     def job_input
       job = @data.fetch('job')
-      raise Failure.new(INVALID_DATA, 'The job input must be 16 lowercase hex characters') unless job.match?(/\A[0-9a-f]{16}\z/)
+      raise Failure.new(INVALID_DATA, 'The job input must be 16 lowercase hex characters') unless job.match?(JOB_NAME)
 
       job
     end
@@ -465,7 +482,7 @@ module OpenboltApply
   # Runs a job's helper until it ends by itself, its deadline passes, or a
   # stop file asks for its end, and records how it ended.
   class Supervisor
-    # @param directory [String] The job directory, which the run action checked
+    # @param directory [String] The job directory
     # @param timeout [Integer] The seconds the helper may run
     def initialize(directory, timeout)
       @directory = directory
@@ -473,6 +490,25 @@ module OpenboltApply
     end
 
     def run
+      # The supervisor overwrites and removes files under its directory, so it
+      # takes only the path that the run action builds for a job.
+      job = File.basename(@directory)
+      unless job.match?(JOB_NAME) && @directory == File.join(ROOT, job)
+        abort "The directory #{@directory.inspect} is not the directory of a job under #{ROOT}, so the supervisor does not run in it"
+      end
+
+      # status and cleanup take the supervisor for gone once they can lock this
+      # file. The system releases the lock when this process ends in any way,
+      # and the helper does not inherit it. The file gets its name only with
+      # the lock on it, so that no request finds it free at the start. Windows
+      # renames an open file only with File::SHARE_DELETE, which Ruby applies
+      # only with File::BINARY. @lock keeps the file from garbage collection,
+      # which would close it.
+      lock_path = File.join(@directory, 'supervisor_lock')
+      @lock = File.new("#{lock_path}.tmp", File::RDWR | File::CREAT | File::EXCL | File::BINARY | File::SHARE_DELETE, 0o600)
+      @lock.flock(File::LOCK_EX)
+      File.rename("#{lock_path}.tmp", lock_path)
+
       # On Windows, File::BINARY makes Ruby open the stdout and stderr files
       # itself, with sharing that lets the output action read them while the
       # helper writes.
@@ -515,7 +551,8 @@ module OpenboltApply
       finish('error' => 'The helper was stopped on request')
     ensure
       # A supervisor that ends any other way, as on a signal, takes the helper
-      # with it, so no helper runs on without a deadline.
+      # with it, so no helper runs on without a deadline. A supervisor that
+      # was killed cannot do that, and the error of the status action says so.
       if helper && !waited
         kill_helper(helper)
         Process.wait2(helper)

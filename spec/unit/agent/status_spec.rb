@@ -13,14 +13,6 @@ RSpec.describe 'the openbolt_apply agent status action' do
     run_agent('status', { job: job }, root: root)
   end
 
-  # Ends the supervisor once it started the helper, and the helper after it,
-  # so no result is written.
-  def kill_supervisor_and_helper
-    helper_pid = wait_for('helper.pid').to_i
-    kill_and_wait(job_record['pid'])
-    kill_and_wait(helper_pid)
-  end
-
   it 'answers not completed, no exit code, no error, sizes of 0, and runtime 0 for a job that never started' do
     put_file('helper', 'exit 0')
 
@@ -81,19 +73,34 @@ RSpec.describe 'the openbolt_apply agent status action' do
     expect(reply.data).to include('completed' => true, 'error' => 'The helper could not be started: Errno::EACCES: Accès refusé')
   end
 
-  it 'answers completed with an error for a run whose supervisor was killed before it wrote a result' do
+  it 'answers not completed for a run whose supervisor still runs' do
     run_helper('sleeps')
-    kill_supervisor_and_helper
+    helper_pid = wait_for('helper.pid').to_i
 
-    reply = status
+    begin
+      expect(status.data).to include('completed' => false, 'error' => nil)
+    ensure
+      Process.kill('KILL', helper_pid)
+      wait_for_result
+    end
+  end
 
-    expect(reply.data).to include('completed' => true, 'exitcode' => nil, 'timed_out' => false,
-      'error' => 'The run ended without a result, since the node restarted or the supervisor was killed')
+  ['TERM', 'KILL'].each do |signal|
+    it "answers completed with an error for a run whose supervisor was ended by #{signal} before it wrote a result, also when another process has its id" do
+      run_helper('sleeps')
+      end_supervisor(signal)
+      reuse_supervisor_id
+
+      reply = status
+
+      expect(reply.data).to include('completed' => true, 'exitcode' => nil, 'timed_out' => false,
+        'error' => 'The run ended without a result, since the node restarted or the supervisor was killed. If the supervisor was killed, the helper may still be running.')
+    end
   end
 
   it 'answers the first 4096 bytes of supervisor_stderr, with ? for an invalid byte, as the error of a supervisor that left no result' do
     run_helper('sleeps')
-    kill_supervisor_and_helper
+    end_supervisor('KILL')
     File.binwrite(File.join(job_dir, 'supervisor_stderr'), "\xFF".b + ('a' * 4999))
 
     reply = status
@@ -128,6 +135,8 @@ RSpec.describe 'the openbolt_apply agent status action' do
   end
 
   describe 'the test for the supervisor, in process' do
+    let(:lock_path) { File.join(job_dir, 'supervisor_lock') }
+
     before do
       stub_const('OpenboltApply::ROOT', root)
       run_helper('prints_and_exits')
@@ -137,9 +146,10 @@ RSpec.describe 'the openbolt_apply agent status action' do
     it 'answers the result of a supervisor that writes it and ends while status tests for it' do
       result = File.read(result_path)
       File.delete(result_path)
-      allow(Process).to receive(:kill).with(0, job_record['pid']) do
+      allow(File).to receive(:open).and_call_original
+      allow(File).to receive(:open).with(lock_path, anything).and_wrap_original do |original, *arguments, &block|
         File.write(result_path, result)
-        raise Errno::ESRCH
+        original.call(*arguments, &block)
       end
 
       reply = reply_in_process('status', { 'job' => job })
@@ -147,8 +157,33 @@ RSpec.describe 'the openbolt_apply agent status action' do
       expect(reply['data']).to include('completed' => true, 'exitcode' => 0, 'error' => nil)
     end
 
-    it 'takes a supervisor that the system does not let it test for one that still runs' do
+    # The lock of this process is the one of the other request.
+    it 'takes a supervisor for gone also while another request tests for it' do
+      raise 'The supervisor is still there after its result' unless gone?(job_record['pid'])
+
       File.delete(result_path)
+
+      reply = File.open(lock_path) do |file|
+        file.flock(File::LOCK_SH)
+        reply_in_process('status', { 'job' => job })
+      end
+
+      expect(reply['data']).to include('completed' => true, 'error' => start_with('The run ended without a result'))
+    end
+
+    # The supervisor has no lock file before it has its lock.
+    it 'takes a supervisor without a lock file whose process is gone for one that ended' do
+      raise 'The supervisor is still there after its result' unless gone?(job_record['pid'])
+
+      [result_path, lock_path].each { |path| File.delete(path) }
+
+      reply = reply_in_process('status', { 'job' => job })
+
+      expect(reply['data']).to include('completed' => true, 'error' => start_with('The run ended without a result'))
+    end
+
+    it 'takes a supervisor without a lock file that the system does not let it test for one that still runs' do
+      [result_path, lock_path].each { |path| File.delete(path) }
       allow(Process).to receive(:kill).with(0, job_record['pid']).and_raise(Errno::EPERM)
 
       reply = reply_in_process('status', { 'job' => job })

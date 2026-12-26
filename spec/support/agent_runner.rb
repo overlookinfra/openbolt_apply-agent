@@ -5,6 +5,7 @@ require 'json'
 require 'open3'
 require 'rbconfig'
 require 'securerandom'
+require 'tempfile'
 require 'tmpdir'
 
 # Runs the agent the way the Choria server does, with one process per request,
@@ -17,8 +18,8 @@ module AgentRunner
 
   # request_body replaces the generated request file with the given text.
   # The settings path the server names points at nothing, since the agent
-  # reads no settings. With a root, the launcher runs the agent with that
-  # job root in place of its own.
+  # reads no settings. With a root, the agent has that job root in place of
+  # its own.
   def run_agent(action, data, protocol: RPC_PROTOCOL, request_body: nil, callerid: 'choria=tester.mcollective', root: nil)
     Dir.mktmpdir('openbolt_apply-spec') do |dir|
       request_path = File.join(dir, 'request.json')
@@ -34,13 +35,27 @@ module AgentRunner
         'CHORIA_EXTERNAL_FACTS' => facts_path,
         'PATH' => ENV.fetch('PATH', ''),
       }
-      program = root ? [LAUNCHER, AGENT, root] : [AGENT]
-      stdout, stderr, status = Open3.capture3(env, RbConfig.ruby, '--disable-gems', *program, request_path, reply_path,
+      program = root ? agent_with_root(root) : AGENT
+      stdout, stderr, status = Open3.capture3(env, RbConfig.ruby, '--disable-gems', program, request_path, reply_path,
         RPC_PROTOCOL, unsetenv_others: true, chdir: Dir.tmpdir)
       reply = File.exist?(reply_path) ? JSON.parse(File.read(reply_path)) : {}
       Reply.new(statuscode: reply['statuscode'], statusmsg: reply['statusmsg'], data: reply['data'], raw: reply,
         stdout: stdout, stderr: stderr, exitstatus: status.exitstatus)
     end
+  end
+
+  # The path of a copy of the agent that has the example's job root in place
+  # of its fixed one, since the agent reads no settings. The run action starts
+  # its own file again as the supervisor, so the supervisor is the copy too.
+  def agent_with_root(root)
+    @agent_copy ||= Tempfile.new('openbolt_apply-agent').tap do |copy|
+      source = File.read(AGENT).sub!(/^  ROOT = .*/) { "  ROOT = #{root.inspect}" }
+      raise "#{AGENT} has no line that sets ROOT" if source.nil?
+
+      copy.write(source)
+      copy.close
+    end
+    @agent_copy.path
   end
 
   def request(action, data, callerid)
