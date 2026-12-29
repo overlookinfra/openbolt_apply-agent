@@ -196,6 +196,11 @@ module OpenboltApply
         # fallback, and the helpers create temporary directories.
         environment['ALLUSERSPROFILE'] = PROGRAM_DATA
         ['TEMP', 'TMP'].each { |name| environment[name] = ENV.fetch(name, 'C:\Windows\Temp') }
+        # The server doesn't set a temporary directory, so Ruby sets TMPDIR for
+        # this process to a directory in the user profile that may or may not
+        # exist. OpenVox tries TMPDIR first and fails every exec resource when
+        # that directory is missing.
+        environment['TMPDIR'] = environment['TEMP']
       else
         # The server sets no HOME, and Puppet resolves its user directories
         # with it.

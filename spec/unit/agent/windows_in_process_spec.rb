@@ -97,6 +97,18 @@ RSpec.describe 'the openbolt_apply agent on Windows, in process' do
       expect(spawned.last).not_to include(:pgroup)
     end
 
+    it 'replaces the TMPDIR that Ruby sets by itself with the directory of TEMP' do
+      put_file('helper', 'exit 0')
+      put_file('arguments', '{}')
+      stub_const('ENV', { 'PATH' => '/usr/bin', 'TMPDIR' => 'C:/Windows/System32/config/systemprofile/AppData/Local/temp' })
+      spawned = stub_spawn
+
+      reply = reply_in_process('run', { 'job' => job, 'timeout' => 30 })
+
+      expect(reply['statuscode']).to eq(0)
+      expect(spawned.first).to include('TMPDIR' => 'C:\Windows\Temp', 'TEMP' => 'C:\Windows\Temp', 'TMP' => 'C:\Windows\Temp')
+    end
+
     it 'starts the supervisor with a PATH of the bin directory of Ruby, the bin directory of the install directory, and the PATH of the server, in that order' do
       put_file('helper', 'exit 0')
       put_file('arguments', '{}')
