@@ -84,14 +84,14 @@ RSpec.describe 'the openbolt_apply agent on Windows, in process' do
     it 'starts the supervisor in a new process group with ALLUSERSPROFILE, TEMP, and TMP and without HOME' do
       put_file('helper', 'exit 0')
       put_file('arguments', '{}')
-      stub_const('ENV', { 'PATH' => '/usr/bin', 'TEMP' => 'D:\Temp' })
+      stub_const('ENV', { 'PATH' => '/usr/bin' })
       stub_const('OpenboltApply::PROGRAM_DATA', 'D:\Data')
       spawned = stub_spawn
 
       reply = reply_in_process('run', { 'job' => job, 'timeout' => 30 })
 
       expect(reply['statuscode']).to eq(0)
-      expect(spawned.first).to include('ALLUSERSPROFILE' => 'D:\Data', 'TEMP' => 'D:\Temp', 'TMP' => 'C:\Windows\Temp')
+      expect(spawned.first).to include('ALLUSERSPROFILE' => 'D:\Data', 'TEMP' => 'C:\Windows\Temp', 'TMP' => 'C:\Windows\Temp')
       expect(spawned.first).not_to include('HOME')
       expect(spawned.last).to include(new_pgroup: true)
       expect(spawned.last).not_to include(:pgroup)
@@ -107,6 +107,18 @@ RSpec.describe 'the openbolt_apply agent on Windows, in process' do
 
       expect(reply['statuscode']).to eq(0)
       expect(spawned.first).to include('TMPDIR' => 'C:\Windows\Temp', 'TEMP' => 'C:\Windows\Temp', 'TMP' => 'C:\Windows\Temp')
+    end
+
+    it 'gives the supervisor the tmpdir input as TEMP, TMP, and TMPDIR' do
+      put_file('helper', 'exit 0')
+      put_file('arguments', '{}')
+      stub_const('ENV', { 'PATH' => '/usr/bin' })
+      spawned = stub_spawn
+
+      reply = reply_in_process('run', { 'job' => job, 'timeout' => 30, 'tmpdir' => workdir })
+
+      expect(reply['statuscode']).to eq(0)
+      expect(spawned.first).to include('TEMP' => workdir, 'TMP' => workdir, 'TMPDIR' => workdir)
     end
 
     it 'starts the supervisor with a PATH of the bin directory of Ruby, the bin directory of the install directory, and the PATH of the server, in that order' do
