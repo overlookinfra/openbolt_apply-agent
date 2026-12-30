@@ -177,6 +177,14 @@
           "description": "Seconds the helper may run before the supervisor stops it, at least 1 and at most 2147483647",
           "type": "integer",
           "optional": false
+        },
+        "tmpdir": {
+          "prompt": "Temporary directory",
+          "description": "An existing directory, as an absolute path, that the helper and the commands it runs use for temporary files",
+          "type": "string",
+          "validation": "\\A(/|[A-Za-z]:[\\\\/])[^\\x00]*\\z",
+          "maxlength": 4096,
+          "optional": true
         }
       },
       "output": {

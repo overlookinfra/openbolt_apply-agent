@@ -66,6 +66,22 @@ RSpec.describe 'the openbolt_apply agent run action' do
       expect(Dir.children(job_dir)).to contain_exactly('job.json', 'helper.rb', 'arguments.json', 'plugins.part')
     end
 
+    it 'refuses a tmpdir that is not a directory with Aborted, naming it, and starts nothing, in process' do
+      put_file('helper', 'exit 0')
+      put_file('arguments', '{}')
+      tmpdir = File.join(workdir, 'file')
+      File.write(tmpdir, '')
+      stub_const('OpenboltApply::ROOT', root)
+      spawned = stub_spawn
+
+      reply = reply_in_process('run', { 'job' => job, 'timeout' => 30, 'tmpdir' => tmpdir })
+
+      expect(reply['statuscode']).to eq(1)
+      expect(reply['statusmsg']).to eq("The tmpdir #{tmpdir} is not a directory on this node, so the job #{job} cannot run")
+      expect(spawned).to be_empty
+      expect(job_record).not_to include('started')
+    end
+
     it 'refuses a timeout below 1 and starts nothing' do
       put_file('helper', 'exit 0')
       put_file('arguments', '{}')
@@ -203,6 +219,30 @@ RSpec.describe 'the openbolt_apply agent run action' do
 
       expect(reply['statuscode']).to eq(0)
       expect(spawned.first).not_to include('HOME')
+    end
+
+    it 'gives the supervisor the tmpdir input as TMPDIR' do
+      put_file('helper', 'exit 0')
+      put_file('arguments', '{}')
+      stub_const('ENV', { 'PATH' => '/usr/bin' })
+      spawned = stub_spawn
+
+      reply = reply_in_process('run', { 'job' => job, 'timeout' => 30, 'tmpdir' => workdir })
+
+      expect(reply['statuscode']).to eq(0)
+      expect(spawned.first).to include('TMPDIR' => workdir)
+    end
+
+    it 'gives the supervisor no TMPDIR without the tmpdir input' do
+      put_file('helper', 'exit 0')
+      put_file('arguments', '{}')
+      stub_const('ENV', { 'PATH' => '/usr/bin' })
+      spawned = stub_spawn
+
+      reply = reply_in_process('run', { 'job' => job, 'timeout' => 30 })
+
+      expect(reply['statuscode']).to eq(0)
+      expect(spawned.first).not_to include('TMPDIR')
     end
   end
 end
