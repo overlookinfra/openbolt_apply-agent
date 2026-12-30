@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.0](https://github.com/overlookinfra/openbolt_apply-agent/tree/1.1.0) (2026-12-30)
+
+[Full Changelog](https://github.com/overlookinfra/openbolt_apply-agent/compare/1.0.1...1.1.0)
+
+**Implemented enhancements:**
+
+- Let the caller choose the helper's temporary directory [\#12](https://github.com/overlookinfra/openbolt_apply-agent/pull/12) ([nmburgan](https://github.com/nmburgan))
+
+**Fixed bugs:**
+
+- Give the helper a TMPDIR that exists on Windows [\#10](https://github.com/overlookinfra/openbolt_apply-agent/pull/10) ([nmburgan](https://github.com/nmburgan))
+
 ## [1.0.1](https://github.com/overlookinfra/openbolt_apply-agent/tree/1.0.1) (2026-12-26)
 
 [Full Changelog](https://github.com/overlookinfra/openbolt_apply-agent/compare/1.0.0...1.0.1)
